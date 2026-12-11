@@ -304,8 +304,8 @@ impl SpectraPlayerView {
                 w,
                 h,
                 &self.engine.metadata,
-                if self.engine.metadata.is_live_file {
-                    self.engine.measured_fps
+                if self.engine.metadata.fps > 0.5 {
+                    self.engine.metadata.fps
                 } else {
                     self.engine.fps
                 },

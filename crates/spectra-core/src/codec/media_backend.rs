@@ -293,15 +293,37 @@ pub fn probe_media(path: &str) -> MediaMetadata {
         if let Some(probed) = probe_with_ffprobe(&ffprobe, path, &meta) {
             meta = probed;
         }
-    } else if let Some(ffmpeg) = find_ffmpeg_bin() {
-        if let Some(probed) = probe_with_ffmpeg_banner(&ffmpeg, path, &meta) {
-            meta = probed;
+    }
+    if meta.duration_ms == 0 || meta.width == 0 {
+        if let Some(ffmpeg) = find_ffmpeg_bin() {
+            if let Some(probed) = probe_with_ffmpeg_banner(&ffmpeg, path, &meta) {
+                if meta.duration_ms == 0 && probed.duration_ms > 0 {
+                    meta.duration_ms = probed.duration_ms;
+                }
+                if meta.width == 0 && probed.width > 0 {
+                    meta.width = probed.width;
+                    meta.height = probed.height;
+                    meta.video_codec = probed.video_codec;
+                    meta.fps = probed.fps;
+                }
+                if meta.audio_codec == "None" && probed.audio_codec != "None" {
+                    meta.audio_codec = probed.audio_codec;
+                    meta.sample_rate = probed.sample_rate;
+                    meta.channels = probed.channels;
+                }
+                meta.backend = DecoderBackend::FfmpegUniversal;
+            }
         }
     }
 
-    // 2. Also probe local files with pure-Rust Symphonia for ID3/Vorbis/MP4 tags & embedded Cover Art
+    // 2. Probe local files with pure-Rust Symphonia for ID3/Vorbis/MP4 tags & Cover Art
+    // (Skip on large video containers > 128MB when FFprobe already extracted exact metadata)
     if !is_network_url(path) {
-        enrich_with_symphonia(path, &mut meta);
+        let file_sz = std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
+        let already_probed_video = meta.width > 0 && meta.duration_ms > 0 && file_sz > 128 * 1024 * 1024;
+        if !already_probed_video {
+            enrich_with_symphonia(path, &mut meta);
+        }
     }
 
     // 3. If still no video dimensions on local MP4/MOV/MKV/AVI/WAV/FLAC/MP3, use pure-Rust demuxers
@@ -413,8 +435,12 @@ fn probe_with_ffprobe(ffprobe: &Path, path: &str, base: &MediaMetadata) -> Optio
         .args([
             "-v",
             "quiet",
+            "-probesize",
+            "5000000",
+            "-analyzeduration",
+            "2000000",
             "-show_entries",
-            "format=duration,bit_rate,format_name:format_tags=title,artist,album:stream=index,codec_type,codec_name,width,height,r_frame_rate,avg_frame_rate,pix_fmt,sample_rate,channels:stream_tags=language,title",
+            "format=duration,bit_rate,format_name:format_tags=title,artist,album,DURATION:stream=index,codec_type,codec_name,width,height,r_frame_rate,avg_frame_rate,pix_fmt,sample_rate,channels:stream_tags=language,title,DURATION",
             "-of",
             "default=noprint_wrappers=1",
             path,
@@ -493,9 +519,18 @@ fn probe_with_ffprobe(ffprobe: &Path, path: &str, base: &MediaMetadata) -> Optio
             }
             "TAG:language" if in_stream => cur.lang = v.to_string(),
             "TAG:title" if in_stream => cur.title = v.to_string(),
+            "TAG:DURATION" | "TAG:duration" => {
+                if meta.duration_ms == 0 {
+                    if let Some(ms) = parse_ffmpeg_duration(v.trim()) {
+                        meta.duration_ms = ms;
+                    }
+                }
+            }
             "duration" if !in_stream => {
                 if let Ok(sec) = v.parse::<f64>() {
-                    meta.duration_ms = (sec * 1000.0).max(0.0) as u64;
+                    if sec.is_finite() && sec > 0.0 {
+                        meta.duration_ms = (sec * 1000.0).max(0.0) as u64;
+                    }
                 }
             }
             "bit_rate" if !in_stream => {
@@ -1342,6 +1377,10 @@ fn can_try_symphonia(path: &str, meta: &MediaMetadata) -> bool {
     if is_network_url(path) {
         return false;
     }
+    // For large multi-GB video files or multi-channel (>2ch) surround tracks, FFmpeg handles seeking & 5.1 downmix with lower overhead
+    if meta.width > 0 && (meta.channels > 2 || std::fs::metadata(path).map(|m| m.len() > 256 * 1024 * 1024).unwrap_or(false)) {
+        return false;
+    }
     let ac = meta.audio_codec.to_ascii_lowercase();
     if ac.contains("ac3") || ac.contains("eac3") || ac.contains("dts") || ac.contains("truehd") || ac.contains("wma") {
         return false;
@@ -1368,8 +1407,12 @@ fn compute_decode_dims(src_w: u32, src_h: u32, max_w: u32) -> (u32, u32) {
     if src_w == 0 || src_h == 0 {
         return (1280, 720);
     }
-    // Automatically cap ultra-high 8K/4K streams to a fast decode ceiling unless user raises max_decode_width
-    let cap_w = max_w.max(640);
+    // For 4K/8K ultra-HD sources, use an ultra-fast 960px ceiling under default settings (1280) so 10-bit HEVC decodes smoothly at 2x+ real-time
+    let cap_w = if src_w >= 3500 && max_w <= 1280 {
+        960
+    } else {
+        max_w.max(640)
+    };
     let (mut w, mut h) = if src_w <= cap_w {
         (src_w, src_h)
     } else {
@@ -1630,9 +1673,9 @@ fn spawn_ffmpeg_audio_thread(
             "-loglevel",
             "error",
             "-probesize",
-            "1000000",
+            "500000",
             "-analyzeduration",
-            "1000000",
+            "500000",
             "-fflags",
             "+genpts+discardcorrupt",
         ]);
@@ -1748,6 +1791,7 @@ fn spawn_ffmpeg_video_thread(
             "-threads",
             "0",
         ]);
+
         if seek_ms > 0 {
             let ss = format!("{:.3}", seek_ms as f64 / 1000.0);
             cmd.args(["-ss", &ss]);
@@ -1825,8 +1869,9 @@ fn spawn_ffmpeg_video_thread(
                     let _ = child.wait();
                     return;
                 }
+                let max_q = if src_w >= 3500 { 24 } else if src_w >= 1900 { 48 } else { VIDEO_QUEUE_MAX_FRAMES };
                 let qlen = video_queue.lock().map(|q| q.len()).unwrap_or(0);
-                if qlen < VIDEO_QUEUE_MAX_FRAMES {
+                if qlen < max_q {
                     break;
                 }
                 thread::sleep(Duration::from_millis(4));

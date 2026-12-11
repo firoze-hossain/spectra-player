@@ -191,7 +191,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         println!("[Spectra] Executing headless render pipeline ({}x{})...", DEFAULT_WIDTH, DEFAULT_HEIGHT);
         let mut surface = vec![0u32; DEFAULT_WIDTH * DEFAULT_HEIGHT];
         if view.engine.metadata.is_live_file && !view.engine.metadata.format.is_audio_only() {
-            let max_iters = if view.engine.codec_download_progress().is_some() { 1500 } else { 80 };
+            let max_iters = if view.engine.codec_download_progress().is_some() { 1500 } else { 150 };
             for _ in 0..max_iters {
                 view.tick(16);
                 let got_frame = view

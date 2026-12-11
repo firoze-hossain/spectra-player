@@ -49,6 +49,11 @@ pub struct MediaPlayerEngine {
     pub session: Option<ActiveMediaSession>,
     #[cfg(feature = "std")]
     pub codec_status: Arc<Mutex<CodecStatus>>,
+    #[cfg(feature = "std")]
+    pending_open: Option<(u64, String, bool, std::sync::mpsc::Receiver<MediaMetadata>)>,
+    #[cfg(feature = "std")]
+    pending_subs: Option<(u64, std::sync::mpsc::Receiver<Vec<SubtitleTrack>>)>,
+    open_gen: u64,
     frame_clock_accum_ms: u64,
     frame_clock_count: u32,
 }
@@ -88,6 +93,11 @@ impl Default for MediaPlayerEngine {
             session: None,
             #[cfg(feature = "std")]
             codec_status: Arc::new(Mutex::new(init_codec)),
+            #[cfg(feature = "std")]
+            pending_open: None,
+            #[cfg(feature = "std")]
+            pending_subs: None,
+            open_gen: 0,
             frame_clock_accum_ms: 0,
             frame_clock_count: 0,
         }
@@ -101,6 +111,9 @@ impl MediaPlayerEngine {
 
     /// Advances playback, syncs live A/V clock & decoded video frames, and handles loop/A-B/next.
     pub fn tick(&mut self, delta_ms: u64) {
+        #[cfg(feature = "std")]
+        self.poll_background_open();
+
         if delta_ms > 0 {
             self.frame_clock_accum_ms += delta_ms;
             self.frame_clock_count += 1;
@@ -125,19 +138,23 @@ impl MediaPlayerEngine {
                 let audio_eof = sess.audio_shared.eof.load(std::sync::atomic::Ordering::Acquire);
                 let video_eof = sess.video_eof.load(std::sync::atomic::Ordering::Acquire);
 
-                // Hysteresis buffering: enter Buffering only on true empty starvation, exit once cushion (~4 frames / 80ms audio) is ready
                 let video_q_len = sess.video_queue.lock().map(|q| q.len()).unwrap_or(0);
                 let audio_samples_len = sess.audio_shared.ring.lock().map(|q| q.len()).unwrap_or(0);
+                let is_net = crate::demux::detect::is_network_url(&sess.path);
 
-                let waiting_for_initial_video = sess.has_video_stream && sess.latest_frame.is_none() && video_q_len == 0 && !video_eof;
-                let audio_starved = sess.has_audio_stream && audio_samples_len == 0 && !audio_eof;
-                if waiting_for_initial_video || audio_starved {
+                // Only enter Buffering on initial startup before first frame/audio arrives, or on network stream starvation.
+                // Never freeze mid-playback on local files when a single 4K frame takes slightly longer to decode.
+                let initial_startup_wait = (sess.has_video_stream && sess.latest_frame.is_none() && video_q_len == 0 && !video_eof)
+                    || (sess.has_audio_stream && sess.audio_shared.played_frames.load(std::sync::atomic::Ordering::Acquire) == 0 && audio_samples_len < 2048 && !audio_eof);
+                let net_starved = is_net && ((sess.has_video_stream && video_q_len == 0 && !video_eof) || (sess.has_audio_stream && audio_samples_len == 0 && !audio_eof));
+
+                if initial_startup_wait || net_starved {
                     if self.state == PlaybackState::Playing {
                         self.state = PlaybackState::Buffering;
                     }
-                } else if self.state == PlaybackState::Buffering {
-                    let video_ready = !sess.has_video_stream || video_eof || sess.latest_frame.is_some() || video_q_len >= 3;
-                    let audio_ready = !sess.has_audio_stream || audio_eof || audio_samples_len >= 4096;
+                } else if self.state == PlaybackState::Buffering && self.pending_open.is_none() {
+                    let video_ready = !sess.has_video_stream || video_eof || sess.latest_frame.is_some() || video_q_len >= 2;
+                    let audio_ready = !sess.has_audio_stream || audio_eof || audio_samples_len >= 2048;
                     if video_ready && audio_ready {
                         self.state = PlaybackState::Playing;
                     }
@@ -595,12 +612,66 @@ impl MediaPlayerEngine {
     #[cfg(feature = "std")]
     fn open_media_internal(&mut self, path_or_url: &str, add_to_playlist: bool) {
         self.session = None;
+        self.pending_subs = None;
         self.audio.has_live_pcm = false;
         self.dropped_frames = 0;
         self.ab_loop = None;
         self.position_ms = 0;
 
-        let meta = probe_media(path_or_url);
+        self.open_gen = self.open_gen.wrapping_add(1);
+        let gen = self.open_gen;
+        let path_owned = path_or_url.to_string();
+        let title = path_owned.rsplit(['/', '\\']).next().unwrap_or(&path_owned).to_string();
+
+        // Immediately put player into Buffering state so UI stays 100% responsive even on 50GB 4K/8K files
+        let mut placeholder = MediaMetadata::default();
+        placeholder.path = path_owned.clone();
+        placeholder.title = title.clone();
+        placeholder.artist = "Loading media stream...".to_string();
+        placeholder.format = crate::demux::detect::detect_format_from_path(&path_owned);
+        placeholder.is_live_file = true;
+        self.metadata = placeholder;
+        self.state = PlaybackState::Buffering;
+        self.last_status_msg = Some(format!("Opening: {}", title));
+
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let meta = probe_media(&path_owned);
+            let _ = tx.send(meta);
+        });
+        self.pending_open = Some((gen, path_or_url.to_string(), add_to_playlist, rx));
+    }
+
+    #[cfg(feature = "std")]
+    fn poll_background_open(&mut self) {
+        if let Some((gen, ref path_or_url, add_to_playlist, ref rx)) = self.pending_open {
+            if let Ok(meta) = rx.try_recv() {
+                let path_owned = path_or_url.clone();
+                self.pending_open = None;
+                if gen == self.open_gen {
+                    self.finish_open_media(gen, &path_owned, add_to_playlist, meta);
+                }
+            }
+        }
+        if let Some((gen, ref rx)) = self.pending_subs {
+            if let Ok(tracks) = rx.try_recv() {
+                self.pending_subs = None;
+                if gen == self.open_gen && !tracks.is_empty() {
+                    let had_none = self.subtitle_tracks.is_empty();
+                    self.subtitle_tracks.extend(tracks);
+                    if had_none {
+                        if let Some(first) = self.subtitle_tracks.first().cloned() {
+                            self.subtitles = first;
+                            self.active_subtitle_idx = Some(0);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[cfg(feature = "std")]
+    fn finish_open_media(&mut self, gen: u64, path_or_url: &str, add_to_playlist: bool, meta: MediaMetadata) {
         let item = PlaylistItem::from_metadata(&meta);
 
         if add_to_playlist {
@@ -618,22 +689,12 @@ impl MediaPlayerEngine {
 
         self.push_recent(path_or_url);
 
-        // Setup subtitles: discover sidecars + embedded tracks
+        // Load fast local sidecar subtitles immediately; extract embedded MKV/MP4 subtitles in background thread
         self.subtitle_tracks.clear();
         let sidecars = discover_sidecar_subtitles(path_or_url);
         for sc in &sidecars {
             if let Ok(text) = std::fs::read_to_string(sc) {
                 self.subtitle_tracks.push(SubtitleTrack::parse_auto(&text, sc));
-            }
-        }
-        for st in &meta.subtitle_tracks {
-            let label = if !st.title.is_empty() {
-                format!("{} [{}]", st.title, st.language)
-            } else {
-                format!("Track {} [{} {}]", st.index + 1, st.language, st.codec)
-            };
-            if let Some(track) = extract_embedded_subtitle(path_or_url, st.index, &label, &st.language) {
-                self.subtitle_tracks.push(track);
             }
         }
         if let Some(first_sub) = self.subtitle_tracks.first().cloned() {
@@ -642,6 +703,27 @@ impl MediaPlayerEngine {
         } else {
             self.subtitles = SubtitleTrack::empty();
             self.active_subtitle_idx = None;
+        }
+
+        if !meta.subtitle_tracks.is_empty() {
+            let sub_infos = meta.subtitle_tracks.clone();
+            let path_clone = path_or_url.to_string();
+            let (stx, srx) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                let mut extracted = Vec::new();
+                for st in sub_infos.iter().take(4) {
+                    let label = if !st.title.is_empty() {
+                        format!("{} [{}]", st.title, st.language)
+                    } else {
+                        format!("Track {} [{} {}]", st.index + 1, st.language, st.codec)
+                    };
+                    if let Some(track) = extract_embedded_subtitle(&path_clone, st.index, &label, &st.language) {
+                        extracted.push(track);
+                    }
+                }
+                let _ = stx.send(extracted);
+            });
+            self.pending_subs = Some((gen, srx));
         }
 
         self.active_audio_track = if meta.audio_codec != "None" { Some(0) } else { None };
