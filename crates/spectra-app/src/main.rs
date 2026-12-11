@@ -532,7 +532,7 @@ impl ApplicationHandler for SpectraDesktopApp {
                         match lc.as_str() {
                             "o" if shift => v.pending_commands.push(UiCommand::OpenMultipleDialog),
                             "o" => v.pending_commands.push(UiCommand::OpenFileDialog),
-                            "f" => v.pending_commands.push(UiCommand::OpenDirectoryDialog),
+                            "f" | "d" => v.pending_commands.push(UiCommand::OpenDirectoryDialog),
                             "n" => {
                                 v.active_modal = ActiveModal::OpenUrl;
                                 v.modal_input.clear();
@@ -543,7 +543,7 @@ impl ApplicationHandler for SpectraDesktopApp {
                             "e" => v.show_effects = !v.show_effects,
                             "i" => v.show_info = !v.show_info,
                             "l" => v.show_playlist = !v.show_playlist,
-                            "t" => {
+                            "t" | "j" => {
                                 v.active_modal = ActiveModal::JumpToTime;
                                 v.modal_input.clear();
                             }
@@ -579,10 +579,29 @@ impl ApplicationHandler for SpectraDesktopApp {
                         }
                     }
                     Key::Named(NamedKey::Space) => self.view.lock().unwrap().handle_key(32),
-                    Key::Named(NamedKey::ArrowLeft) => self.view.lock().unwrap().handle_key(0xFF51),
-                    Key::Named(NamedKey::ArrowRight) => self.view.lock().unwrap().handle_key(0xFF53),
+                    Key::Named(NamedKey::ArrowLeft) => {
+                        let mut v = self.view.lock().unwrap();
+                        if ctrl {
+                            v.engine.seek_relative(-30_000);
+                        } else if shift {
+                            v.engine.seek_relative(-1_000);
+                        } else {
+                            v.handle_key(0xFF51);
+                        }
+                    }
+                    Key::Named(NamedKey::ArrowRight) => {
+                        let mut v = self.view.lock().unwrap();
+                        if ctrl {
+                            v.engine.seek_relative(30_000);
+                        } else if shift {
+                            v.engine.seek_relative(1_000);
+                        } else {
+                            v.handle_key(0xFF53);
+                        }
+                    }
                     Key::Named(NamedKey::ArrowUp) => self.view.lock().unwrap().handle_key(0xFF52),
                     Key::Named(NamedKey::ArrowDown) => self.view.lock().unwrap().handle_key(0xFF54),
+                    Key::Named(NamedKey::F11) => self.view.lock().unwrap().handle_key(102),
                     Key::Named(NamedKey::F1) => self.view.lock().unwrap().handle_key(0xFFBE),
                     Key::Character(c) => {
                         if c.eq_ignore_ascii_case("q") {
@@ -619,6 +638,11 @@ impl ApplicationHandler for SpectraDesktopApp {
                     }
                     self.last_title = title_now;
                 }
+                if let Some(ref win) = self.window {
+                    if let Ok(v) = self.view.lock() {
+                        win.set_cursor_visible(!(v.is_fullscreen && !v.show_controls));
+                    }
+                }
 
                 if let Some(ref mut surf) = self.surface {
                     if let Ok(mut buf) = surf.buffer_mut() {
@@ -642,7 +666,7 @@ impl ApplicationHandler for SpectraDesktopApp {
         let now = Instant::now();
         let frame_step = Duration::from_micros(16_667);
         if now >= self.next_redraw_at {
-            self.next_redraw_at = (self.next_redraw_at + frame_step).max(now + Duration::from_millis(2));
+            self.next_redraw_at = now + frame_step;
             if let Some(ref win) = self.window {
                 win.request_redraw();
             }

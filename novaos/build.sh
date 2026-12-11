@@ -4,7 +4,7 @@
 set -e
 cd "$(dirname "$0")"
 
-NOVAOS_ROOT="${NOVAOS_DIR:-/home/firoze/projects/others/novaos}"
+NOVAOS_ROOT="${NOVAOS_DIR:-$(cd ../.. && pwd)}"
 if [ ! -d "$NOVAOS_ROOT" ]; then
     echo "Error: NovaOS directory not found at $NOVAOS_ROOT" >&2
     exit 1

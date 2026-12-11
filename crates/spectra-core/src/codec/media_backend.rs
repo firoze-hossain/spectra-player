@@ -22,8 +22,8 @@ use crate::types::{
 };
 
 pub const TARGET_AUDIO_RATE: u32 = 48000;
-const AUDIO_RING_MAX_FRAMES: usize = 48000; // 1.0s smooth audio buffer
-const VIDEO_QUEUE_MAX_FRAMES: usize = 30; // ~1.0s smooth lookahead buffer
+const AUDIO_RING_MAX_FRAMES: usize = 192000; // 4.0s jitter-free audio ring
+const VIDEO_QUEUE_MAX_FRAMES: usize = 90; // ~1.5s-3.0s smooth video lookahead
 
 #[derive(Debug, Clone)]
 pub enum CodecStatus {
@@ -433,6 +433,7 @@ fn probe_with_ffprobe(ffprobe: &Path, path: &str, base: &MediaMetadata) -> Optio
     meta.fps = 0.0;
     meta.video_codec = "None".to_string();
     meta.audio_codec = "None".to_string();
+    meta.video_tracks.clear();
     meta.audio_tracks.clear();
     meta.subtitle_tracks.clear();
 
@@ -512,23 +513,40 @@ fn probe_with_ffprobe(ffprobe: &Path, path: &str, base: &MediaMetadata) -> Optio
         streams.push(cur);
     }
 
+    let mut v_idx = 0usize;
     let mut a_idx = 0usize;
     let mut s_idx = 0usize;
     let mut has_video = false;
 
     for st in streams {
         match st.codec_type.as_str() {
-            "video" if st.width > 0 && st.height > 0 && !has_video => {
-                has_video = true;
-                meta.width = st.width;
-                meta.height = st.height;
-                meta.fps = if st.fps > 0.1 { st.fps } else { 30.0 };
-                meta.video_codec = st.codec_name;
-                meta.pixel_format = if st.pix_fmt.is_empty() {
-                    "yuv420p".to_string()
-                } else {
-                    st.pix_fmt
-                };
+            "video" if st.width > 0 && st.height > 0 => {
+                if !has_video {
+                    has_video = true;
+                    meta.width = st.width;
+                    meta.height = st.height;
+                    meta.fps = if st.fps > 0.1 { st.fps } else { 30.0 };
+                    meta.video_codec = st.codec_name.clone();
+                    meta.pixel_format = if st.pix_fmt.is_empty() {
+                        "yuv420p".to_string()
+                    } else {
+                        st.pix_fmt.clone()
+                    };
+                }
+                meta.video_tracks.push(StreamTrackInfo {
+                    index: v_idx,
+                    stream_index: st.index,
+                    codec: st.codec_name,
+                    language: if st.lang.is_empty() { "und".to_string() } else { st.lang },
+                    title: if st.title.is_empty() {
+                        format!("{} ({}x{})", st.width, st.width, st.height)
+                    } else {
+                        st.title
+                    },
+                    channels: 0,
+                    sample_rate: 0,
+                });
+                v_idx += 1;
             }
             "audio" => {
                 if a_idx == 0 {
@@ -906,6 +924,7 @@ pub struct ActiveMediaSession {
     pub latest_frame: Option<Arc<VideoFrame>>,
     pub generation: Arc<AtomicU64>,
     pub active_audio_track: Option<usize>,
+    pub active_video_track: Option<usize>,
     pub has_audio_stream: bool,
     pub has_video_stream: bool,
     pub video_uses_ffmpeg: bool,
@@ -975,6 +994,7 @@ impl ActiveMediaSession {
         seek_ms: u64,
         speed: f32,
         audio_track: Option<usize>,
+        video_track: Option<usize>,
         max_decode_w: u32,
     ) -> Self {
         let generation = Arc::new(AtomicU64::new(1));
@@ -989,7 +1009,7 @@ impl ActiveMediaSession {
         let last_error = Arc::new(Mutex::new(None));
 
         let is_img = is_image_path(&path);
-        let has_video = !metadata.format.is_audio_only() && metadata.width > 0 && metadata.height > 0;
+        let has_video = !metadata.format.is_audio_only() && metadata.width > 0 && metadata.height > 0 && video_track.is_some();
         let has_audio = !is_img && audio_track.is_some() && !metadata.audio_codec.eq_ignore_ascii_case("None");
 
         let (dec_w, dec_h) = if has_video {
@@ -1078,6 +1098,9 @@ impl ActiveMediaSession {
                     path.clone(),
                     seek_ms,
                     speed,
+                    video_track.unwrap_or(0),
+                    metadata.width,
+                    metadata.height,
                     dec_w,
                     dec_h,
                     metadata.fps.max(1.0),
@@ -1125,6 +1148,7 @@ impl ActiveMediaSession {
             latest_frame: None,
             generation,
             active_audio_track: audio_track,
+            active_video_track: video_track,
             has_audio_stream: has_audio,
             has_video_stream: has_video,
             video_uses_ffmpeg,
@@ -1137,7 +1161,7 @@ impl ActiveMediaSession {
         }
     }
 
-    pub fn restart_at(&mut self, seek_ms: u64, speed: f32, audio_track: Option<usize>, max_decode_w: u32) {
+    pub fn restart_at(&mut self, seek_ms: u64, speed: f32, audio_track: Option<usize>, video_track: Option<usize>, max_decode_w: u32) {
         let gen_val = self.generation.fetch_add(1, Ordering::AcqRel) + 1;
         self.audio_shared.clear_for_seek(seek_ms);
         self.audio_shared.speed_bits.store(speed.to_bits(), Ordering::Release);
@@ -1151,6 +1175,7 @@ impl ActiveMediaSession {
         }
         self.video_eof.store(false, Ordering::Release);
         self.active_audio_track = audio_track;
+        self.active_video_track = video_track;
         if let Ok(mut er) = self.last_error.lock() {
             *er = None;
         }
@@ -1193,6 +1218,7 @@ impl ActiveMediaSession {
         }
 
         self.video_uses_ffmpeg = false;
+        self.has_video_stream = !self.metadata.format.is_audio_only() && self.metadata.width > 0 && self.metadata.height > 0 && video_track.is_some();
         if self.has_video_stream && !is_img {
             let (dec_w, dec_h) = compute_decode_dims(self.metadata.width, self.metadata.height, max_decode_w);
             self.decode_width = dec_w;
@@ -1210,6 +1236,9 @@ impl ActiveMediaSession {
                     self.path.clone(),
                     seek_ms,
                     speed,
+                    video_track.unwrap_or(0),
+                    self.metadata.width,
+                    self.metadata.height,
                     dec_w,
                     dec_h,
                     self.metadata.fps.max(1.0),
@@ -1259,6 +1288,20 @@ impl ActiveMediaSession {
         (updated, dropped)
     }
 
+    pub fn buffered_end_ms(&self, current_pos_ms: u64) -> u64 {
+        if let Ok(q) = self.video_queue.lock() {
+            if let Some(last) = q.back() {
+                return last.timestamp_ms.max(current_pos_ms);
+            }
+        }
+        if let Ok(q) = self.audio_shared.ring.lock() {
+            let frames = (q.len() / 2) as u64;
+            let ahead_ms = (frames * 1000) / TARGET_AUDIO_RATE as u64;
+            return current_pos_ms + ahead_ms;
+        }
+        current_pos_ms
+    }
+
     pub fn step_one_frame(&mut self) -> Option<u64> {
         if let Ok(mut q) = self.video_queue.lock() {
             if let Some(f) = q.pop_front() {
@@ -1284,7 +1327,7 @@ fn recycle_frame_arc(frame_arc: Arc<VideoFrame>, pool: &Mutex<Vec<Vec<u32>>>) {
 }
 
 fn front_behind(f: &VideoFrame, target_ms: u64) -> bool {
-    target_ms.saturating_sub(f.timestamp_ms) > 45
+    target_ms.saturating_sub(f.timestamp_ms) > 90
 }
 
 fn can_try_symphonia(path: &str, meta: &MediaMetadata) -> bool {
@@ -1559,7 +1602,17 @@ fn spawn_ffmpeg_audio_thread(
     thread::spawn(move || {
         let mut cmd = Command::new(ffmpeg);
         hide_window_cmd(&mut cmd);
-        cmd.args(["-hide_banner", "-loglevel", "error"]);
+        cmd.args([
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-probesize",
+            "1000000",
+            "-analyzeduration",
+            "1000000",
+            "-fflags",
+            "+genpts+discardcorrupt",
+        ]);
         if seek_ms > 0 {
             let ss = format!("{:.3}", seek_ms as f64 / 1000.0);
             cmd.args(["-ss", &ss]);
@@ -1643,7 +1696,10 @@ fn spawn_ffmpeg_video_thread(
     ffmpeg: PathBuf,
     path: String,
     seek_ms: u64,
-    _speed: f32,
+    speed: f32,
+    video_track: usize,
+    src_w: u32,
+    src_h: u32,
     dec_w: u32,
     dec_h: u32,
     fps: f32,
@@ -1662,8 +1718,10 @@ fn spawn_ffmpeg_video_thread(
             "-nostats",
             "-loglevel",
             "error",
-            "-hwaccel",
-            "auto",
+            "-probesize",
+            "1000000",
+            "-analyzeduration",
+            "1000000",
             "-threads",
             "0",
         ]);
@@ -1672,16 +1730,20 @@ fn spawn_ffmpeg_video_thread(
             cmd.args(["-ss", &ss]);
         }
         let target_fps = fps.clamp(1.0, 120.0);
-        let scale_vf = format!("fps=fps={target_fps:.3},scale={dec_w}:{dec_h}:flags=fast_bilinear");
+        let map_v = format!("0:v:{video_track}");
         cmd.args([
             "-i",
             &path,
             "-map",
-            "0:v:0",
+            &map_v,
             "-an",
             "-sn",
-            "-vf",
-            &scale_vf,
+        ]);
+        if dec_w != src_w || dec_h != src_h {
+            let scale_vf = format!("scale={dec_w}:{dec_h}:flags=fast_bilinear");
+            cmd.args(["-vf", &scale_vf]);
+        }
+        cmd.args([
             "-pix_fmt",
             "bgra",
             "-f",
@@ -1717,13 +1779,14 @@ fn spawn_ffmpeg_video_thread(
             video_eof.store(true, Ordering::Release);
             return;
         };
-        let mut stdout = BufReader::with_capacity(512 * 1024, stdout_raw);
+        let mut stdout = BufReader::with_capacity(2 * 1024 * 1024, stdout_raw);
 
         let pixel_count = (dec_w as usize) * (dec_h as usize);
         let frame_bytes = pixel_count * 4;
         let mut raw = vec![0u8; frame_bytes];
         let mut frame_idx: u64 = 0;
-        let frame_ms = 1000.0 / (target_fps as f64);
+        let eff_speed = speed.clamp(0.25, 4.0) as f64;
+        let frame_ms = 1000.0 / (target_fps as f64 * eff_speed);
 
         loop {
             if gen.load(Ordering::Acquire) != my_gen {
@@ -1753,13 +1816,14 @@ fn spawn_ffmpeg_video_thread(
                 .ok()
                 .and_then(|mut p| p.pop())
                 .unwrap_or_else(|| Vec::with_capacity(pixel_count));
-            buf.clear();
-            if buf.capacity() < pixel_count {
-                buf.reserve(pixel_count - buf.capacity());
+            if buf.len() != pixel_count {
+                buf.resize(pixel_count, 0xFF000000);
             }
-            for px in raw.chunks_exact(4) {
-                // bgra in memory: [B, G, R, A] -> 0xFFRRGGBB little-endian
-                buf.push(u32::from_le_bytes([px[0], px[1], px[2], 0xFF]));
+            for (dst, px) in buf.iter_mut().zip(raw.chunks_exact(4)) {
+                *dst = 0xFF000000
+                    | ((px[2] as u32) << 16)
+                    | ((px[1] as u32) << 8)
+                    | (px[0] as u32);
             }
 
             let ts = seek_ms + (frame_idx as f64 * frame_ms) as u64;
@@ -1937,19 +2001,32 @@ fn yuv420_to_xrgb(w: usize, h: usize, y_plane: &[u8], u_plane: &[u8], v_plane: &
     let ch = (h / 2).max(1);
     let mut buf = vec![0xFF000000u32; w * h];
 
+    let has_full = y_plane.len() >= w * h && u_plane.len() >= cw * ch && v_plane.len() >= cw * ch;
     for y in 0..h {
         let cy = (y / 2).min(ch - 1);
+        let y_row = y * w;
+        let uv_row = cy * cw;
         for x in 0..w {
             let cx = (x / 2).min(cw - 1);
-            let yy = y_plane.get(y * w + x).copied().unwrap_or(16) as i32 - 16;
-            let uu = u_plane.get(cy * cw + cx).copied().unwrap_or(128) as i32 - 128;
-            let vv = v_plane.get(cy * cw + cx).copied().unwrap_or(128) as i32 - 128;
+            let (yy, uu, vv) = if has_full {
+                (
+                    y_plane[y_row + x] as i32 - 16,
+                    u_plane[uv_row + cx] as i32 - 128,
+                    v_plane[uv_row + cx] as i32 - 128,
+                )
+            } else {
+                (
+                    y_plane.get(y_row + x).copied().unwrap_or(16) as i32 - 16,
+                    u_plane.get(uv_row + cx).copied().unwrap_or(128) as i32 - 128,
+                    v_plane.get(uv_row + cx).copied().unwrap_or(128) as i32 - 128,
+                )
+            };
 
             let c = 298 * yy;
             let r = ((c + 409 * vv + 128) >> 8).clamp(0, 255) as u32;
             let g = ((c - 100 * uu - 208 * vv + 128) >> 8).clamp(0, 255) as u32;
             let b = ((c + 516 * uu + 128) >> 8).clamp(0, 255) as u32;
-            buf[y * w + x] = 0xFF000000 | (r << 16) | (g << 8) | b;
+            buf[y_row + x] = 0xFF000000 | (r << 16) | (g << 8) | b;
         }
     }
 

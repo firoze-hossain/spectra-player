@@ -140,12 +140,12 @@ fn run_pulse_simple(
 
     let _ = ready_tx.send(Some("PulseAudio / PipeWire".to_string()));
 
-    let mut pcm = vec![0.0_f32; 512 * 2];
+    let mut pcm = vec![0.0_f32; 2048 * 2];
     while !stop.load(Ordering::Acquire) {
         let mut active = false;
         if let Ok(mut v) = view.lock() {
             active = v.engine.session.is_some()
-                && v.engine.state == spectra_core::types::PlaybackState::Playing;
+                && matches!(v.engine.state, spectra_core::types::PlaybackState::Playing | spectra_core::types::PlaybackState::Buffering);
             if active {
                 v.engine.fill_audio_output(&mut pcm);
             } else {
@@ -206,13 +206,13 @@ fn run_alsa(
 
     let _ = ready_tx.send(Some("ALSA PCM".to_string()));
 
-    let mut fbuf = vec![0.0_f32; 512 * 2];
-    let mut ibuf = vec![0_i16; 512 * 2];
+    let mut fbuf = vec![0.0_f32; 2048 * 2];
+    let mut ibuf = vec![0_i16; 2048 * 2];
     while !stop.load(Ordering::Acquire) {
         let mut active = false;
         if let Ok(mut v) = view.lock() {
             active = v.engine.session.is_some()
-                && v.engine.state == spectra_core::types::PlaybackState::Playing;
+                && matches!(v.engine.state, spectra_core::types::PlaybackState::Playing | spectra_core::types::PlaybackState::Buffering);
             if active {
                 v.engine.fill_audio_output(&mut fbuf);
             } else {
@@ -255,35 +255,81 @@ fn run_cpal(
     };
     let channels = supported.channels().max(1) as usize;
     let dev_rate = supported.sample_rate().0;
+    let sample_fmt = supported.sample_format();
     let config = cpal::StreamConfig {
         channels: supported.channels(),
         sample_rate: supported.sample_rate(),
         buffer_size: cpal::BufferSize::Default,
     };
 
+    let pull_resampled = move |view_cb: &Arc<Mutex<SpectraPlayerView>>, out_frames: usize, tmp: &mut Vec<f32>| {
+        let src_frames = ((out_frames as f64 * TARGET_AUDIO_RATE as f64) / dev_rate as f64).ceil() as usize;
+        tmp.resize(src_frames.max(1) * 2, 0.0);
+        tmp.fill(0.0);
+        if let Ok(mut v) = view_cb.try_lock() {
+            v.engine.fill_audio_output(tmp);
+        }
+        src_frames.max(1)
+    };
+
     let view_cb = Arc::clone(&view);
-    let stream = device.build_output_stream(
-        &config,
-        move |data: &mut [f32], _| {
-            let out_frames = data.len() / channels;
-            let src_frames = ((out_frames as f64 * TARGET_AUDIO_RATE as f64) / dev_rate as f64).ceil() as usize;
-            let mut tmp = vec![0.0_f32; src_frames.max(1) * 2];
-            if let Ok(mut v) = view_cb.try_lock() {
-                v.engine.fill_audio_output(&mut tmp);
-            }
-            for f in 0..out_frames {
-                let sf = ((f as f64 * TARGET_AUDIO_RATE as f64) / dev_rate as f64) as usize;
-                let si = sf.min(src_frames.saturating_sub(1)) * 2;
-                let l = tmp[si];
-                let r = tmp[si + 1];
-                for c in 0..channels {
-                    data[f * channels + c] = if c == 0 { l } else { r };
+    let mut scratch = Vec::with_capacity(4096);
+    let stream = match sample_fmt {
+        cpal::SampleFormat::I16 => device.build_output_stream(
+            &config,
+            move |data: &mut [i16], _| {
+                let out_frames = data.len() / channels;
+                let src_frames = pull_resampled(&view_cb, out_frames, &mut scratch);
+                for f in 0..out_frames {
+                    let sf = ((f as f64 * TARGET_AUDIO_RATE as f64) / dev_rate as f64) as usize;
+                    let si = sf.min(src_frames - 1) * 2;
+                    let l = (scratch[si].clamp(-1.0, 1.0) * 32767.0) as i16;
+                    let r = (scratch[si + 1].clamp(-1.0, 1.0) * 32767.0) as i16;
+                    for c in 0..channels {
+                        data[f * channels + c] = if c == 0 { l } else { r };
+                    }
                 }
-            }
-        },
-        |_err| {},
-        None,
-    );
+            },
+            |_err| {},
+            None,
+        ),
+        cpal::SampleFormat::U16 => device.build_output_stream(
+            &config,
+            move |data: &mut [u16], _| {
+                let out_frames = data.len() / channels;
+                let src_frames = pull_resampled(&view_cb, out_frames, &mut scratch);
+                for f in 0..out_frames {
+                    let sf = ((f as f64 * TARGET_AUDIO_RATE as f64) / dev_rate as f64) as usize;
+                    let si = sf.min(src_frames - 1) * 2;
+                    let l = ((scratch[si].clamp(-1.0, 1.0) + 1.0) * 32767.5) as u16;
+                    let r = ((scratch[si + 1].clamp(-1.0, 1.0) + 1.0) * 32767.5) as u16;
+                    for c in 0..channels {
+                        data[f * channels + c] = if c == 0 { l } else { r };
+                    }
+                }
+            },
+            |_err| {},
+            None,
+        ),
+        _ => device.build_output_stream(
+            &config,
+            move |data: &mut [f32], _| {
+                let out_frames = data.len() / channels;
+                let src_frames = pull_resampled(&view_cb, out_frames, &mut scratch);
+                for f in 0..out_frames {
+                    let sf = ((f as f64 * TARGET_AUDIO_RATE as f64) / dev_rate as f64) as usize;
+                    let si = sf.min(src_frames - 1) * 2;
+                    let l = scratch[si];
+                    let r = scratch[si + 1];
+                    for c in 0..channels {
+                        data[f * channels + c] = if c == 0 { l } else { r };
+                    }
+                }
+            },
+            |_err| {},
+            None,
+        ),
+    };
 
     match stream {
         Ok(st) if st.play().is_ok() => {

@@ -326,10 +326,34 @@ pub fn get_submenu_items(submenu_id: u8, engine: &MediaPlayerEngine) -> Vec<Menu
                 MenuItemDef::checked("Nova Acoustic Studio", "", MenuAction::AudioEqualizerPreset(5), eq == EqualizerPreset::NovaAcoustic),
             ]
         }
-        6 => vec![
-            MenuItemDef::checked("Track 1 - Video Stream", "", MenuAction::VideoSelectTrack(0), engine.active_video_track == Some(0)),
-            MenuItemDef::checked("Disable Video", "", MenuAction::VideoSelectTrack(usize::MAX), engine.active_video_track.is_none()),
-        ],
+        6 => {
+            let mut items = Vec::new();
+            if engine.metadata.video_tracks.is_empty() {
+                items.push(MenuItemDef::checked(
+                    "Track 1 - Video Stream",
+                    "",
+                    MenuAction::VideoSelectTrack(0),
+                    engine.active_video_track == Some(0),
+                ));
+            } else {
+                for vt in &engine.metadata.video_tracks {
+                    let lbl = format!("Track {} [{} {}]", vt.index + 1, vt.codec, vt.title);
+                    items.push(MenuItemDef::checked(
+                        lbl,
+                        "",
+                        MenuAction::VideoSelectTrack(vt.index),
+                        engine.active_video_track == Some(vt.index),
+                    ));
+                }
+            }
+            items.push(MenuItemDef::checked(
+                "Disable Video",
+                "",
+                MenuAction::VideoSelectTrack(usize::MAX),
+                engine.active_video_track.is_none(),
+            ));
+            items
+        }
         7 => {
             let z = engine.video_synth.adjustments.zoom;
             vec![

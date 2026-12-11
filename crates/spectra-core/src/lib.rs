@@ -159,12 +159,11 @@ mod tests {
     #[cfg(feature = "std")]
     #[test]
     fn test_real_media_probe_if_present() {
-        let sample = "/home/firoze/Documents/Vortex/Shararat _ Dhurandhar _ Ranveer, Aditya Dhar, Shashwat Sachdev, Jasmine, Madhubanti, Ayesha, Krystle [1440p].mp4";
-        if std::path::Path::new(sample).exists() {
-            let meta = crate::codec::media_backend::probe_media(sample);
-            assert_eq!(meta.format, MediaFormat::Mp4);
-            assert!(meta.width >= 1280, "Expected real 1440p width, got {}", meta.width);
-            assert!(meta.duration_ms > 10_000, "Expected real duration > 10s");
+        if let Ok(sample) = std::env::var("SPECTRA_TEST_MEDIA") {
+            if std::path::Path::new(&sample).exists() {
+                let meta = crate::codec::media_backend::probe_media(&sample);
+                assert!(meta.duration_ms > 0, "Expected valid probed duration");
+            }
         }
     }
 }

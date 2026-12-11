@@ -38,6 +38,7 @@ pub fn render_bottom_bar(
     surface_h: i32,
     state: PlaybackState,
     position_ms: u64,
+    buffered_ms: u64,
     duration_ms: u64,
     volume: f32,
     is_muted: bool,
@@ -98,7 +99,7 @@ pub fn render_bottom_bar(
     fill_rounded_rect(surface, surface_w, surface_h, scrub_rect, 3, Color::rgb(48, 54, 61));
 
     if duration_ms > 0 {
-        let buf_progress = ((position_ms + 12_000) as f32 / duration_ms as f32).clamp(0.0, 1.0);
+        let buf_progress = (buffered_ms.max(position_ms) as f32 / duration_ms as f32).clamp(0.0, 1.0);
         let buf_w = (scrub_w as f32 * buf_progress) as i32;
         fill_rounded_rect(
             surface,
@@ -165,9 +166,12 @@ pub fn render_bottom_bar(
         1,
     );
 
-    // 3. Transport Controls Row
+    // 3. Transport Controls Row (responsive spacing so small windows never overlap)
     let ctrl_y = bar_y + 27;
+    let compact = bar_w < 780;
     let mut cur_x = margin + 12;
+    let is_hov = |r: Rect| hover_pos.map(|(hx, hy)| r.contains(hx, hy)).unwrap_or(false);
+    let pill_bg = |r: Rect| Color::rgba(255, 255, 255, if is_hov(r) { 32 } else { 14 });
 
     let play_rect = Rect::new(cur_x, ctrl_y + 2, 32, 28);
     fill_rounded_rect(surface, surface_w, surface_h, play_rect, 4, Color::rgb(56, 189, 248));
@@ -180,81 +184,91 @@ pub fn render_bottom_bar(
     cur_x += 36;
 
     let stop_rect = Rect::new(cur_x, ctrl_y + 3, 26, 26);
-    fill_rounded_rect(surface, surface_w, surface_h, stop_rect, 4, Color::rgba(255, 255, 255, 14));
+    fill_rounded_rect(surface, surface_w, surface_h, stop_rect, 4, pill_bg(stop_rect));
     fill_rect(surface, surface_w, surface_h, Rect::new(cur_x + 8, ctrl_y + 11, 10, 10), Color::rgb(239, 68, 68));
     cur_x += 30;
 
     let prev_rect = Rect::new(cur_x, ctrl_y + 3, 26, 26);
-    fill_rounded_rect(surface, surface_w, surface_h, prev_rect, 4, Color::rgba(255, 255, 255, 14));
+    fill_rounded_rect(surface, surface_w, surface_h, prev_rect, 4, pill_bg(prev_rect));
     draw_text(surface, surface_w, surface_h, cur_x + 6, ctrl_y + 9, "|<", Color::WHITE, 1);
     cur_x += 30;
 
     let next_rect = Rect::new(cur_x, ctrl_y + 3, 26, 26);
-    fill_rounded_rect(surface, surface_w, surface_h, next_rect, 4, Color::rgba(255, 255, 255, 14));
+    fill_rounded_rect(surface, surface_w, surface_h, next_rect, 4, pill_bg(next_rect));
     draw_text(surface, surface_w, surface_h, cur_x + 6, ctrl_y + 9, ">|", Color::WHITE, 1);
     cur_x += 30;
 
     let fs_rect = Rect::new(cur_x, ctrl_y + 3, 28, 26);
-    fill_rounded_rect(surface, surface_w, surface_h, fs_rect, 4, Color::rgba(255, 255, 255, 14));
+    fill_rounded_rect(surface, surface_w, surface_h, fs_rect, 4, pill_bg(fs_rect));
     draw_text(surface, surface_w, surface_h, cur_x + 5, ctrl_y + 9, "[ ]", Color::WHITE, 1);
     cur_x += 32;
 
     let eq_rect = Rect::new(cur_x, ctrl_y + 3, 28, 26);
-    let eq_bg = if viz_or_eq_active { Color::rgb(14, 165, 233) } else { Color::rgba(255, 255, 255, 14) };
+    let eq_bg = if viz_or_eq_active { Color::rgb(14, 165, 233) } else { pill_bg(eq_rect) };
     fill_rounded_rect(surface, surface_w, surface_h, eq_rect, 4, eq_bg);
     draw_text(surface, surface_w, surface_h, cur_x + 7, ctrl_y + 9, "EQ", Color::WHITE, 1);
     cur_x += 32;
 
     let pl_rect = Rect::new(cur_x, ctrl_y + 3, 28, 26);
-    fill_rounded_rect(surface, surface_w, surface_h, pl_rect, 4, Color::rgba(255, 255, 255, 14));
+    fill_rounded_rect(surface, surface_w, surface_h, pl_rect, 4, pill_bg(pl_rect));
     draw_text(surface, surface_w, surface_h, cur_x + 7, ctrl_y + 9, "PL", Color::WHITE, 1);
     cur_x += 32;
 
     let is_looping = loop_mode != LoopMode::None;
     let loop_rect = Rect::new(cur_x, ctrl_y + 3, 30, 26);
-    let loop_bg = if is_looping { Color::rgb(56, 189, 248) } else { Color::rgba(255, 255, 255, 14) };
+    let loop_bg = if is_looping { Color::rgb(56, 189, 248) } else { pill_bg(loop_rect) };
     let loop_fg = if is_looping { Color::rgb(15, 23, 42) } else { Color::WHITE };
     fill_rounded_rect(surface, surface_w, surface_h, loop_rect, 4, loop_bg);
     draw_text(surface, surface_w, surface_h, cur_x + 5, ctrl_y + 9, loop_mode.badge(), loop_fg, 1);
     cur_x += 34;
 
     let shuf_rect = Rect::new(cur_x, ctrl_y + 3, 30, 26);
-    let shuf_bg = if is_shuffling { Color::rgb(56, 189, 248) } else { Color::rgba(255, 255, 255, 14) };
+    let shuf_bg = if is_shuffling { Color::rgb(56, 189, 248) } else { pill_bg(shuf_rect) };
     let shuf_fg = if is_shuffling { Color::rgb(15, 23, 42) } else { Color::WHITE };
     fill_rounded_rect(surface, surface_w, surface_h, shuf_rect, 4, shuf_bg);
     draw_text(surface, surface_w, surface_h, cur_x + 5, ctrl_y + 9, "RND", shuf_fg, 1);
     cur_x += 34;
 
-    let back_rect = Rect::new(cur_x, ctrl_y + 3, 28, 26);
-    fill_rounded_rect(surface, surface_w, surface_h, back_rect, 4, Color::rgba(255, 255, 255, 14));
-    draw_text(surface, surface_w, surface_h, cur_x + 4, ctrl_y + 9, "-10", Color::WHITE, 1);
-    cur_x += 32;
+    let (back_rect, fwd_rect) = if !compact {
+        let br = Rect::new(cur_x, ctrl_y + 3, 28, 26);
+        fill_rounded_rect(surface, surface_w, surface_h, br, 4, pill_bg(br));
+        draw_text(surface, surface_w, surface_h, cur_x + 4, ctrl_y + 9, "-10", Color::WHITE, 1);
+        cur_x += 32;
 
-    let fwd_rect = Rect::new(cur_x, ctrl_y + 3, 28, 26);
-    fill_rounded_rect(surface, surface_w, surface_h, fwd_rect, 4, Color::rgba(255, 255, 255, 14));
-    draw_text(surface, surface_w, surface_h, cur_x + 4, ctrl_y + 9, "+10", Color::WHITE, 1);
+        let fr = Rect::new(cur_x, ctrl_y + 3, 28, 26);
+        fill_rounded_rect(surface, surface_w, surface_h, fr, 4, pill_bg(fr));
+        draw_text(surface, surface_w, surface_h, cur_x + 4, ctrl_y + 9, "+10", Color::WHITE, 1);
+        (br, fr)
+    } else {
+        (Rect::default(), Rect::default())
+    };
 
     // 4. Right Toolbar Items: Snapshot, CC, Aspect, Speed, Volume Wedge (0..200%)
     let mut right_x = bar_rect.right() - 12;
 
     right_x -= 30;
     let snap_rect = Rect::new(right_x, ctrl_y + 3, 28, 26);
-    fill_rounded_rect(surface, surface_w, surface_h, snap_rect, 4, Color::rgba(255, 255, 255, 14));
+    fill_rounded_rect(surface, surface_w, surface_h, snap_rect, 4, pill_bg(snap_rect));
     draw_text(surface, surface_w, surface_h, right_x + 3, ctrl_y + 9, "CAM", Color::rgb(203, 213, 225), 1);
 
     right_x -= 32;
     let cc_rect = Rect::new(right_x, ctrl_y + 3, 28, 26);
-    let cc_bg = if subtitles_active { Color::rgba(34, 197, 94, 60) } else { Color::rgba(255, 255, 255, 14) };
+    let cc_bg = if subtitles_active { Color::rgba(34, 197, 94, 60) } else { pill_bg(cc_rect) };
     let cc_fg = if subtitles_active { Color::rgb(74, 222, 128) } else { Color::WHITE };
     fill_rounded_rect(surface, surface_w, surface_h, cc_rect, 4, cc_bg);
     draw_text(surface, surface_w, surface_h, right_x + 6, ctrl_y + 9, "CC", cc_fg, 1);
 
-    let aspect_name = aspect.name();
-    let aspect_w = measure_text(aspect_name, 1) + 12;
-    right_x -= aspect_w + 5;
-    let aspect_rect = Rect::new(right_x, ctrl_y + 3, aspect_w, 26);
-    fill_rounded_rect(surface, surface_w, surface_h, aspect_rect, 4, Color::rgba(255, 255, 255, 14));
-    draw_text(surface, surface_w, surface_h, right_x + 6, ctrl_y + 9, aspect_name, Color::WHITE, 1);
+    let aspect_rect = if !compact {
+        let aspect_name = aspect.name();
+        let aspect_w = measure_text(aspect_name, 1) + 12;
+        right_x -= aspect_w + 5;
+        let ar = Rect::new(right_x, ctrl_y + 3, aspect_w, 26);
+        fill_rounded_rect(surface, surface_w, surface_h, ar, 4, pill_bg(ar));
+        draw_text(surface, surface_w, surface_h, right_x + 6, ctrl_y + 9, aspect_name, Color::WHITE, 1);
+        ar
+    } else {
+        Rect::default()
+    };
 
     let speed_text = format!("{:.2}x", speed).replace(".00x", ".0x");
     let speed_w = measure_text(&speed_text, 1) + 10;

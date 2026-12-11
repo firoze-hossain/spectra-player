@@ -119,25 +119,50 @@ impl MediaPlayerEngine {
         #[cfg(not(feature = "std"))]
         let is_live_session = false;
 
-        if self.state == PlaybackState::Playing {
+        if self.state == PlaybackState::Playing || self.state == PlaybackState::Buffering {
             #[cfg(feature = "std")]
             if let Some(ref mut sess) = self.session {
-                if sess.has_audio_stream && !sess.audio_shared.eof.load(std::sync::atomic::Ordering::Acquire) {
-                    let audio_ms = sess.audio_shared.current_audio_ms();
-                    if audio_ms > self.position_ms {
-                        self.position_ms = audio_ms;
-                    } else if audio_ms > 0 {
-                        // Gently interpolate between audio callbacks without ever drifting > 20ms ahead
-                        let cap = audio_ms + 20;
-                        let step = (delta_ms as f32 * self.speed) as u64;
-                        self.position_ms = (self.position_ms + step).min(cap);
+                let audio_eof = sess.audio_shared.eof.load(std::sync::atomic::Ordering::Acquire);
+                let audio_ring_empty = sess.audio_shared.ring.lock().map(|q| q.is_empty()).unwrap_or(true);
+                let video_eof = sess.video_eof.load(std::sync::atomic::Ordering::Acquire);
+                let video_q_empty = sess.video_queue.lock().map(|q| q.is_empty()).unwrap_or(true);
+
+                // Hysteresis buffering: enter Buffering only on true empty starvation, exit once cushion (~4 frames / 80ms audio) is ready
+                let video_q_len = sess.video_queue.lock().map(|q| q.len()).unwrap_or(0);
+                let audio_samples_len = sess.audio_shared.ring.lock().map(|q| q.len()).unwrap_or(0);
+
+                let waiting_for_initial_video = sess.has_video_stream && sess.latest_frame.is_none() && video_q_len == 0 && !video_eof;
+                let audio_starved = sess.has_audio_stream && audio_samples_len == 0 && !audio_eof;
+                if waiting_for_initial_video || audio_starved {
+                    if self.state == PlaybackState::Playing {
+                        self.state = PlaybackState::Buffering;
                     }
-                } else {
-                    self.position_ms += (delta_ms as f32 * self.speed) as u64;
+                } else if self.state == PlaybackState::Buffering {
+                    let video_ready = !sess.has_video_stream || video_eof || sess.latest_frame.is_some() || video_q_len >= 3;
+                    let audio_ready = !sess.has_audio_stream || audio_eof || audio_samples_len >= 4096;
+                    if video_ready && audio_ready {
+                        self.state = PlaybackState::Playing;
+                    }
                 }
 
-                // Pace video at actual clock without artificial ahead jump
-                let (_, dropped) = sess.advance_video_to(self.position_ms);
+                if self.state == PlaybackState::Playing {
+                    if sess.has_audio_stream && !audio_eof {
+                        let audio_ms = sess.audio_shared.current_audio_ms();
+                        if audio_ms > self.position_ms {
+                            self.position_ms = audio_ms;
+                        } else if audio_ms > 0 {
+                            let cap = audio_ms + 16;
+                            let step = (delta_ms as f32 * self.speed) as u64;
+                            self.position_ms = (self.position_ms + step).min(cap);
+                        }
+                    } else {
+                        self.position_ms += (delta_ms as f32 * self.speed) as u64;
+                    }
+                }
+
+                // Apply user-configured audio/video sync offset (audio_delay_ms)
+                let sync_target_ms = (self.position_ms as i64 - self.audio.audio_delay_ms).max(0) as u64;
+                let (_, dropped) = sess.advance_video_to(sync_target_ms);
                 self.dropped_frames += dropped;
 
                 let audio_done = !sess.has_audio_stream
@@ -163,6 +188,7 @@ impl MediaPlayerEngine {
                         self.position_ms,
                         self.speed,
                         self.active_audio_track,
+                        self.active_video_track,
                         self.max_decode_width,
                     );
                     self.metadata.backend = sess.metadata.backend;
@@ -310,6 +336,7 @@ impl MediaPlayerEngine {
                 clamped,
                 self.speed,
                 self.active_audio_track,
+                self.active_video_track,
                 self.max_decode_width,
             );
             sess.audio_shared
@@ -354,6 +381,7 @@ impl MediaPlayerEngine {
                 self.position_ms,
                 self.speed,
                 self.active_audio_track,
+                self.active_video_track,
                 self.max_decode_width,
             );
         }
@@ -638,6 +666,7 @@ impl MediaPlayerEngine {
             0,
             self.speed,
             self.active_audio_track,
+            self.active_video_track,
             self.max_decode_width,
         );
         self.metadata = sess.metadata.clone();
@@ -705,6 +734,28 @@ impl MediaPlayerEngine {
         self.subtitles.is_enabled = false;
     }
 
+    pub fn select_video_track(&mut self, idx: Option<usize>) {
+        self.active_video_track = idx;
+        #[cfg(feature = "std")]
+        if let Some(ref mut sess) = self.session {
+            sess.restart_at(
+                self.position_ms,
+                self.speed,
+                self.active_audio_track,
+                self.active_video_track,
+                self.max_decode_width,
+            );
+        }
+    }
+
+    pub fn buffered_end_ms(&self) -> u64 {
+        #[cfg(feature = "std")]
+        if let Some(ref sess) = self.session {
+            return sess.buffered_end_ms(self.position_ms);
+        }
+        self.position_ms
+    }
+
     pub fn select_audio_track(&mut self, idx: Option<usize>) {
         self.active_audio_track = idx;
         self.audio.is_muted = idx.is_none();
@@ -714,6 +765,7 @@ impl MediaPlayerEngine {
                 self.position_ms,
                 self.speed,
                 self.active_audio_track,
+                self.active_video_track,
                 self.max_decode_width,
             );
         }
@@ -723,7 +775,7 @@ impl MediaPlayerEngine {
     #[cfg(feature = "std")]
     pub fn fill_audio_output(&mut self, out_stereo: &mut [f32]) {
         out_stereo.fill(0.0);
-        if self.state != PlaybackState::Playing {
+        if self.state != PlaybackState::Playing && self.state != PlaybackState::Buffering {
             return;
         }
         let Some(ref sess) = self.session else {

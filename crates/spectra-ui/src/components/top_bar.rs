@@ -21,6 +21,7 @@ pub fn render_top_bar(
     metadata: &MediaMetadata,
     fps: f32,
     is_fullscreen: bool,
+    hover_pos: Option<(i32, i32)>,
 ) -> TopBarActionAreas {
     let top_y = 24; // Starts directly below 24px menu bar
     let bar_h = 42;
@@ -59,8 +60,9 @@ pub fn render_top_bar(
     } else {
         metadata.artist.clone()
     };
-    let sub_trimmed = if sub_line.chars().count() > 48 {
-        let cut: String = sub_line.chars().take(45).collect();
+    let sub_chars = sub_line.chars().count();
+    let sub_trimmed = if sub_chars > 48 {
+        let cut: String = sub_line.chars().skip(sub_chars.saturating_sub(45)).collect();
         format!("...{cut}")
     } else {
         sub_line
@@ -167,27 +169,28 @@ pub fn render_top_bar(
     }
 
     // 3. Right Action Buttons: [Open] [i] [==] [[]]
+    let is_hov = |r: Rect| hover_pos.map(|(hx, hy)| r.contains(hx, hy)).unwrap_or(false);
     let mut btn_x = surface_w - 36;
     let fs_rect = Rect::new(btn_x, top_y + 7, 28, 28);
-    fill_rounded_rect(surface, surface_w, surface_h, fs_rect, 4, Color::rgba(255, 255, 255, 20));
-    draw_rect_outline(surface, surface_w, surface_h, fs_rect, 1, Color::rgba(255, 255, 255, 40));
+    fill_rounded_rect(surface, surface_w, surface_h, fs_rect, 4, Color::rgba(255, 255, 255, if is_hov(fs_rect) { 42 } else { 20 }));
+    draw_rect_outline(surface, surface_w, surface_h, fs_rect, 1, if is_hov(fs_rect) { Color::rgb(56, 189, 248) } else { Color::rgba(255, 255, 255, 40) });
     draw_text(surface, surface_w, surface_h, btn_x + 7, top_y + 15, if is_fullscreen { "X" } else { "[]" }, Color::WHITE, 1);
 
     btn_x -= 34;
     let pl_rect = Rect::new(btn_x, top_y + 7, 28, 28);
-    fill_rounded_rect(surface, surface_w, surface_h, pl_rect, 4, Color::rgba(255, 255, 255, 20));
-    draw_rect_outline(surface, surface_w, surface_h, pl_rect, 1, Color::rgba(255, 255, 255, 40));
+    fill_rounded_rect(surface, surface_w, surface_h, pl_rect, 4, Color::rgba(255, 255, 255, if is_hov(pl_rect) { 42 } else { 20 }));
+    draw_rect_outline(surface, surface_w, surface_h, pl_rect, 1, if is_hov(pl_rect) { Color::rgb(56, 189, 248) } else { Color::rgba(255, 255, 255, 40) });
     draw_text(surface, surface_w, surface_h, btn_x + 7, top_y + 15, "==", Color::WHITE, 1);
 
     btn_x -= 34;
     let info_rect = Rect::new(btn_x, top_y + 7, 28, 28);
-    fill_rounded_rect(surface, surface_w, surface_h, info_rect, 4, Color::rgba(255, 255, 255, 20));
-    draw_rect_outline(surface, surface_w, surface_h, info_rect, 1, Color::rgba(255, 255, 255, 40));
+    fill_rounded_rect(surface, surface_w, surface_h, info_rect, 4, Color::rgba(255, 255, 255, if is_hov(info_rect) { 42 } else { 20 }));
+    draw_rect_outline(surface, surface_w, surface_h, info_rect, 1, if is_hov(info_rect) { Color::rgb(56, 189, 248) } else { Color::rgba(255, 255, 255, 40) });
     draw_text(surface, surface_w, surface_h, btn_x + 11, top_y + 15, "i", Color::rgb(56, 189, 248), 1);
 
     btn_x -= 54;
     let open_rect = Rect::new(btn_x, top_y + 7, 48, 28);
-    fill_rounded_rect(surface, surface_w, surface_h, open_rect, 4, Color::rgba(56, 189, 248, 45));
+    fill_rounded_rect(surface, surface_w, surface_h, open_rect, 4, Color::rgba(56, 189, 248, if is_hov(open_rect) { 75 } else { 45 }));
     draw_rect_outline(surface, surface_w, surface_h, open_rect, 1, Color::rgb(56, 189, 248));
     draw_text(surface, surface_w, surface_h, btn_x + 8, top_y + 15, "OPEN", Color::WHITE, 1);
 

@@ -309,6 +309,7 @@ impl SpectraPlayerView {
                     self.engine.fps
                 },
                 self.is_fullscreen,
+                self.hover_pos,
             );
             self.top_areas = Some(top);
 
@@ -330,6 +331,7 @@ impl SpectraPlayerView {
                 h,
                 self.engine.state,
                 self.engine.position_ms,
+                self.engine.buffered_end_ms(),
                 self.engine.metadata.duration_ms,
                 self.engine.audio.volume,
                 self.engine.audio.is_muted,
@@ -568,8 +570,13 @@ impl SpectraPlayerView {
 
             // Video
             MenuAction::VideoSelectTrack(idx) => {
-                self.engine.active_video_track = if idx == usize::MAX { None } else { Some(idx) };
-                self.show_osd(if idx == usize::MAX { "Video Disabled" } else { "Video Track 1" });
+                if idx == usize::MAX {
+                    self.engine.select_video_track(None);
+                    self.show_osd("Video Disabled");
+                } else {
+                    self.engine.select_video_track(Some(idx));
+                    self.show_osd(format!("Video Track {}", idx + 1));
+                }
             }
             MenuAction::VideoFullscreen => {
                 self.is_fullscreen = !self.is_fullscreen;
@@ -1402,6 +1409,24 @@ impl SpectraPlayerView {
             114 | 82 => self.handle_menu_action(MenuAction::PlaybackToggleLoop),
             122 | 90 => self.handle_menu_action(MenuAction::PlaybackToggleShuffle),
             99 | 67 => self.handle_menu_action(MenuAction::SubtitleToggle),
+            107 | 75 => {
+                if self.engine.subtitle_tracks.is_empty() {
+                    self.show_osd("No Subtitle Tracks");
+                } else {
+                    let next_sub = match self.engine.active_subtitle_idx {
+                        None => Some(0),
+                        Some(i) if i + 1 < self.engine.subtitle_tracks.len() => Some(i + 1),
+                        Some(_) => None,
+                    };
+                    self.engine.select_subtitle_track(next_sub);
+                    let lbl = if next_sub.is_some() {
+                        format!("Subtitle: {}", self.engine.subtitles.title)
+                    } else {
+                        "Subtitles: Off".to_string()
+                    };
+                    self.show_osd(lbl);
+                }
+            }
             91 => {
                 self.engine.set_speed(self.engine.speed - 0.25);
                 self.show_osd(format!("Speed: {:.2}x", self.engine.speed));
