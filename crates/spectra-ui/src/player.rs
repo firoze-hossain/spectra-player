@@ -196,6 +196,7 @@ impl SpectraPlayerView {
                 w,
                 h,
                 &self.engine.recent_paths,
+                self.hover_pos,
             ));
         } else if is_audio_only || self.engine.active_video_track.is_none() {
             render_audio_visualizer(
@@ -421,6 +422,18 @@ impl SpectraPlayerView {
             self.about_close_btn = Some(render_about_dialog(surface, w, h));
         } else {
             self.about_close_btn = None;
+        }
+
+        // 9b. Live Buffering Indicator Pill when streaming / loading 4K/8K
+        if self.engine.state == PlaybackState::Buffering {
+            let btxt = "BUFFERING STREAM...";
+            let btw = measure_text(btxt, 1) + 22;
+            let btx = (w - btw) / 2;
+            let bty = if self.show_controls { 76 } else { 20 };
+            let btr = Rect::new(btx, bty, btw, 24);
+            fill_rounded_rect(surface, w, h, btr, 6, Color::rgba(15, 23, 42, 230));
+            draw_rect_outline(surface, w, h, btr, 1, Color::rgb(245, 158, 11));
+            draw_text(surface, w, h, btx + 11, bty + 7, btxt, Color::rgb(251, 191, 36), 1);
         }
 
         // 10. OSD Toast Pill (Top-Right below header, capped width so it stays clean)
@@ -1520,7 +1533,9 @@ fn render_standby_stage(
     w: i32,
     h: i32,
     recent_paths: &[String],
+    hover_pos: Option<(i32, i32)>,
 ) -> IdleStageAreas {
+    let is_hov = |r: Rect| hover_pos.map(|(hx, hy)| r.contains(hx, hy)).unwrap_or(false);
     // Sleek dark studio backdrop (no fake video, pure VLC-style ready canvas)
     fill_rect(surface, w, h, Rect::new(0, 0, w, h), Color::rgb(9, 13, 22));
 
@@ -1592,7 +1607,7 @@ fn render_standby_stage(
         h,
         open_file_btn,
         6,
-        Color::rgba(56, 189, 248, 45),
+        Color::rgba(56, 189, 248, if is_hov(open_file_btn) { 80 } else { 45 }),
     );
     draw_rect_outline(surface, w, h, open_file_btn, 1, Color::rgb(56, 189, 248));
     let l1 = "Open File (Ctrl+O)";
@@ -1613,7 +1628,7 @@ fn render_standby_stage(
         h,
         open_folder_btn,
         6,
-        Color::rgba(255, 255, 255, 16),
+        Color::rgba(255, 255, 255, if is_hov(open_folder_btn) { 34 } else { 16 }),
     );
     draw_rect_outline(
         surface,
@@ -1641,7 +1656,7 @@ fn render_standby_stage(
         h,
         open_stream_btn,
         6,
-        Color::rgba(255, 255, 255, 16),
+        Color::rgba(255, 255, 255, if is_hov(open_stream_btn) { 34 } else { 16 }),
     );
     draw_rect_outline(
         surface,
@@ -1685,7 +1700,7 @@ fn render_standby_stage(
                 break;
             }
             let rr = Rect::new(row_x, ry, row_w, 20);
-            fill_rounded_rect(surface, w, h, rr, 4, Color::rgba(255, 255, 255, 10));
+            fill_rounded_rect(surface, w, h, rr, 4, Color::rgba(255, 255, 255, if is_hov(rr) { 26 } else { 10 }));
             let name = p.rsplit(['/', '\\']).next().unwrap_or(p);
             let max_c = ((row_w - 20).max(80) / 7) as usize;
             let disp = if name.chars().count() > max_c {

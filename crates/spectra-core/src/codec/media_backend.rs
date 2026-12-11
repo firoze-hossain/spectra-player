@@ -874,6 +874,9 @@ pub fn extract_embedded_subtitle(path: &str, sub_idx: usize, title: &str, lang: 
 }
 
 /// Shared thread-safe audio ring & master clock state.
+/// Compensation for OS audio output buffer latency (PulseAudio/PipeWire/ALSA/WASAPI/CoreAudio ~55ms)
+const AUDIO_OUTPUT_LATENCY_MS: u64 = 55;
+
 pub struct AudioSharedBuffer {
     pub ring: Mutex<VecDeque<f32>>, // interleaved stereo @ TARGET_AUDIO_RATE
     pub played_frames: AtomicU64,
@@ -910,7 +913,12 @@ impl AudioSharedBuffer {
         let frames = self.played_frames.load(Ordering::Acquire);
         let speed = f32::from_bits(self.speed_bits.load(Ordering::Acquire)).clamp(0.25, 4.0);
         let advanced_ms = ((frames as f64 * 1000.0 / TARGET_AUDIO_RATE as f64) * speed as f64) as u64;
-        self.seek_origin_ms.load(Ordering::Acquire) + advanced_ms
+        let raw_ms = self.seek_origin_ms.load(Ordering::Acquire) + advanced_ms;
+        if advanced_ms > AUDIO_OUTPUT_LATENCY_MS {
+            raw_ms - AUDIO_OUTPUT_LATENCY_MS
+        } else {
+            self.seek_origin_ms.load(Ordering::Acquire)
+        }
     }
 }
 
@@ -1360,6 +1368,7 @@ fn compute_decode_dims(src_w: u32, src_h: u32, max_w: u32) -> (u32, u32) {
     if src_w == 0 || src_h == 0 {
         return (1280, 720);
     }
+    // Automatically cap ultra-high 8K/4K streams to a fast decode ceiling unless user raises max_decode_width
     let cap_w = max_w.max(640);
     let (mut w, mut h) = if src_w <= cap_w {
         (src_w, src_h)
@@ -1445,13 +1454,15 @@ fn run_symphonia_decode(
         .probe(&hint, mss, FormatOptions::default(), MetadataOptions::default())
         .map_err(|e| format!("Probe failed: {e}"))?;
 
-    let track = format
-        .default_track(TrackType::Audio)
-        .ok_or_else(|| "No audio track".to_string())?;
-    let track_id = track.id;
-    let audio_params = match &track.codec_params {
-        Some(CodecParameters::Audio(p)) => p.clone(),
-        _ => return Err("Missing audio codec parameters".to_string()),
+    let (track_id, time_base, audio_params) = {
+        let track = format
+            .default_track(TrackType::Audio)
+            .ok_or_else(|| "No audio track".to_string())?;
+        let params = match &track.codec_params {
+            Some(CodecParameters::Audio(p)) => p.clone(),
+            _ => return Err("Missing audio codec parameters".to_string()),
+        };
+        (track.id, track.time_base, params)
     };
 
     if seek_ms > 0 {
@@ -1469,7 +1480,7 @@ fn run_symphonia_decode(
     let mut decoder = codecs
         .make_audio_decoder(&audio_params, &AudioDecoderOptions::default())
         .map_err(|e| format!("Unsupported audio codec: {e}"))?;
-
+    let mut skipped_preroll = seek_ms == 0;
     let mut interleaved: Vec<f32> = Vec::new();
     let mut resampled: Vec<f32> = Vec::new();
 
@@ -1519,6 +1530,18 @@ fn run_symphonia_decode(
             Err(Error::DecodeError(_)) => continue,
             Err(_) => continue,
         };
+
+        if !skipped_preroll {
+            if let Some(tb) = time_base {
+                if let Some(t) = tb.calc_time(packet.pts) {
+                    let pkt_ms = (t.as_nanos().max(0) / 1_000_000) as u64;
+                    if pkt_ms + 25 < seek_ms {
+                        continue;
+                    }
+                }
+            }
+            skipped_preroll = true;
+        }
 
         let spec = decoded.spec();
         let src_rate = spec.rate().max(8000);
@@ -1739,10 +1762,12 @@ fn spawn_ffmpeg_video_thread(
             "-an",
             "-sn",
         ]);
-        if dec_w != src_w || dec_h != src_h {
-            let scale_vf = format!("scale={dec_w}:{dec_h}:flags=fast_bilinear");
-            cmd.args(["-vf", &scale_vf]);
-        }
+        let vf_chain = if dec_w != src_w || dec_h != src_h {
+            format!("fps=fps={target_fps:.4}:round=near,scale={dec_w}:{dec_h}:flags=fast_bilinear")
+        } else {
+            format!("fps=fps={target_fps:.4}:round=near")
+        };
+        cmd.args(["-vf", &vf_chain]);
         cmd.args([
             "-pix_fmt",
             "bgra",

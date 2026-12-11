@@ -113,13 +113,13 @@ pub fn render_bottom_bar(
         let play_progress = (position_ms as f32 / duration_ms as f32).clamp(0.0, 1.0);
         let play_w = (scrub_w as f32 * play_progress) as i32;
         if play_w > 0 {
-            fill_rounded_rect(
+            crate::draw::fill_gradient_h(
                 surface,
                 surface_w,
                 surface_h,
                 Rect::new(scrub_rect.x, timeline_y, play_w, scrub_h),
-                3,
-                Color::rgb(56, 189, 248),
+                Color::rgb(14, 165, 233),
+                Color::rgb(52, 211, 153),
             );
         }
 
@@ -174,8 +174,17 @@ pub fn render_bottom_bar(
     let pill_bg = |r: Rect| Color::rgba(255, 255, 255, if is_hov(r) { 32 } else { 14 });
 
     let play_rect = Rect::new(cur_x, ctrl_y + 2, 32, 28);
-    fill_rounded_rect(surface, surface_w, surface_h, play_rect, 4, Color::rgb(56, 189, 248));
-    if state == PlaybackState::Playing {
+    let play_col = if state == PlaybackState::Buffering {
+        Color::rgb(245, 158, 11)
+    } else if is_hov(play_rect) {
+        Color::rgb(125, 211, 252)
+    } else {
+        Color::rgb(56, 189, 248)
+    };
+    fill_rounded_rect(surface, surface_w, surface_h, play_rect, 4, play_col);
+    if state == PlaybackState::Buffering {
+        draw_text(surface, surface_w, surface_h, cur_x + 7, ctrl_y + 11, "...", Color::rgb(15, 23, 42), 1);
+    } else if state == PlaybackState::Playing {
         fill_rect(surface, surface_w, surface_h, Rect::new(cur_x + 10, ctrl_y + 8, 4, 16), Color::rgb(15, 23, 42));
         fill_rect(surface, surface_w, surface_h, Rect::new(cur_x + 18, ctrl_y + 8, 4, 16), Color::rgb(15, 23, 42));
     } else {

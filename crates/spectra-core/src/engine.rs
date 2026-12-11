@@ -123,9 +123,7 @@ impl MediaPlayerEngine {
             #[cfg(feature = "std")]
             if let Some(ref mut sess) = self.session {
                 let audio_eof = sess.audio_shared.eof.load(std::sync::atomic::Ordering::Acquire);
-                let audio_ring_empty = sess.audio_shared.ring.lock().map(|q| q.is_empty()).unwrap_or(true);
                 let video_eof = sess.video_eof.load(std::sync::atomic::Ordering::Acquire);
-                let video_q_empty = sess.video_queue.lock().map(|q| q.is_empty()).unwrap_or(true);
 
                 // Hysteresis buffering: enter Buffering only on true empty starvation, exit once cushion (~4 frames / 80ms audio) is ready
                 let video_q_len = sess.video_queue.lock().map(|q| q.len()).unwrap_or(0);
@@ -151,10 +149,12 @@ impl MediaPlayerEngine {
                         if audio_ms > self.position_ms {
                             self.position_ms = audio_ms;
                         } else if audio_ms > 0 {
-                            let cap = audio_ms + 16;
+                            // Never allow video clock to run ahead of audio hardware clock by > 8ms
+                            let cap = audio_ms + 8;
                             let step = (delta_ms as f32 * self.speed) as u64;
                             self.position_ms = (self.position_ms + step).min(cap);
                         }
+                        // If audio_ms == 0 (audio device hasn't drained its first buffer yet), hold position_ms at seek_origin
                     } else {
                         self.position_ms += (delta_ms as f32 * self.speed) as u64;
                     }

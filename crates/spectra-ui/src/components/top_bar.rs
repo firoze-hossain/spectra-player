@@ -95,17 +95,17 @@ pub fn render_top_bar(
         let res_text = if metadata.format.is_audio_only() {
             "HI-RES AUDIO".to_string()
         } else if metadata.width >= 7000 {
-            "8K HDR".to_string()
+            "8K FUHD".to_string()
         } else if metadata.width >= 3500 {
             "4K UHD".to_string()
         } else if metadata.width >= 2400 {
-            "1440p 2K".to_string()
+            "1440p QHD".to_string()
         } else if metadata.width >= 1800 {
             "1080p FHD".to_string()
         } else if metadata.width >= 1200 {
             "720p HD".to_string()
         } else if metadata.width > 0 {
-            format!("{}p", metadata.height)
+            format!("{}p SD", metadata.height)
         } else {
             "MEDIA".to_string()
         };

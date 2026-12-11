@@ -131,3 +131,26 @@ fn plot_pixel(surface: &mut [u32], surface_w: i32, surface_h: i32, x: i32, y: i3
         }
     }
 }
+
+/// Draws a smooth horizontal color gradient inside `rect`.
+pub fn fill_gradient_h(surface: &mut [u32], surface_w: i32, surface_h: i32, rect: Rect, left: Color, right: Color) {
+    let x0 = rect.x.max(0);
+    let y0 = rect.y.max(0);
+    let x1 = (rect.x + rect.w).min(surface_w);
+    let y1 = (rect.y + rect.h).min(surface_h);
+    if x0 >= x1 || y0 >= y1 || rect.w <= 0 {
+        return;
+    }
+    let span = (rect.w - 1).max(1) as f32;
+    let sw = surface_w as usize;
+    for x in x0..x1 {
+        let t = ((x - rect.x) as f32 / span).clamp(0.0, 1.0);
+        let r = (left.r as f32 + (right.r as f32 - left.r as f32) * t) as u32;
+        let g = (left.g as f32 + (right.g as f32 - left.g as f32) * t) as u32;
+        let b = (left.b as f32 + (right.b as f32 - left.b as f32) * t) as u32;
+        let col = 0xFF000000 | (r << 16) | (g << 8) | b;
+        for y in y0..y1 {
+            surface[y as usize * sw + x as usize] = col;
+        }
+    }
+}
