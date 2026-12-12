@@ -107,9 +107,11 @@ mod tests {
         view.handle_click(help_rect.x + 5, help_rect.y + 5, 1024, 720);
         assert_eq!(view.menubar_state.active_menu, Some(7));
 
-        // 5. Click "About Spectra..."
+        // 5. Click "About Spectra..." (index 2 in Help menu: Check for Updates, separator, About Spectra...)
         let menu_x = help_rect.x.min(1024 - 256);
-        view.handle_click(menu_x + 20, 24 + 12, 1024, 720);
+        let item_h = 22;
+        let about_y = 24 + 4 + 2 * item_h + 10;
+        view.handle_click(menu_x + 20, about_y, 1024, 720);
         assert!(view.show_about, "Clicking About Spectra should open modal dialog");
         assert_eq!(view.menubar_state.active_menu, None);
 
