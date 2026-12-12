@@ -51,7 +51,7 @@ assets = [
 [package.metadata.generate-rpm]
 name = "spectra-player"
 assets = [
-    { source = "target/release/spectra", dest = "/usr/bin/spectra", mode = "755" },
+    { source = "../../target/release/spectra", dest = "/usr/bin/spectra", mode = "755" },
     { source = "../../packaging/linux/spectra-player.desktop", dest = "/usr/share/applications/spectra-player.desktop", mode = "644" },
     { source = "../../packaging/icons/spectra.svg", dest = "/usr/share/icons/hicolor/scalable/apps/spectra-player.svg", mode = "644" },
 ]

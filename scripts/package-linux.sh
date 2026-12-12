@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
-cd "$(dirname "$0")/.."
+ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
+cd "$ROOT_DIR"
 
 VERSION="${1:-$(grep -m1 '^version' Cargo.toml | sed -E 's/.*"([^"]+)".*/\1/')}"
 ARCH="${2:-x86_64}"
@@ -26,9 +27,16 @@ if command -v cargo-deb >/dev/null 2>&1; then
     cargo deb -p spectra-app --no-build --deb-version "${VERSION}" -o "dist/spectra-player_${VERSION}_amd64.deb"
 fi
 
-# 3. Fedora / RHEL / openSUSE .rpm package
+# 3. Fedora / RHEL / openSUSE .rpm package (run inside crate dir where Cargo.toml lives)
 if command -v cargo-generate-rpm >/dev/null 2>&1; then
-    cargo generate-rpm --manifest-path crates/spectra-app/Cargo.toml --set-metadata "version=\"${VERSION}\"" -o "dist/spectra-player-${VERSION}-1.${ARCH}.rpm"
+    (
+        cd "$ROOT_DIR/crates/spectra-app"
+        cargo generate-rpm --set-metadata "version=\"${VERSION}\""
+    )
+    BUILT_RPM="$(find "$ROOT_DIR/crates/spectra-app/target/generate-rpm" -name '*.rpm' | head -n 1)"
+    if [ -n "$BUILT_RPM" ]; then
+        cp "$BUILT_RPM" "$ROOT_DIR/dist/spectra-player-${VERSION}-1.${ARCH}.rpm"
+    fi
 fi
 
 ls -lh dist/
