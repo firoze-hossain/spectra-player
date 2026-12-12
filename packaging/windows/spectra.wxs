@@ -1,0 +1,46 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
+  <Product Id="*"
+           Name="Spectra Media Studio"
+           UpgradeCode="B5A4D819-4E21-4C9B-8A10-33219C8F0041"
+           Language="1033"
+           Codepage="1252"
+           Version="$(var.Version)"
+           Manufacturer="NovaOS / Md. Firoze Hossain">
+
+    <Package InstallerVersion="405" Compressed="yes" InstallScope="perUser" Description="Spectra Cross-Platform 4K/8K Media Player" />
+    <MajorUpgrade DowngradeErrorMessage="A newer version of [ProductName] is already installed." />
+    <MediaTemplate EmbedCab="yes" />
+
+    <Directory Id="TARGETDIR" Name="SourceDir">
+      <Directory Id="LocalAppDataFolder">
+        <Directory Id="ProgramsFolder" Name="Programs">
+          <Directory Id="APPLICATIONFOLDER" Name="Spectra">
+            <Component Id="MainExecutable" Guid="C192F8E4-12D4-478B-91C3-8829A0E12345">
+              <File Id="SpectraExe" Source="target\release\spectra.exe" KeyPath="yes" />
+              <RegistryValue Root="HKCU" Key="Software\SpectraMediaStudio" Name="InstallDir" Type="string" Value="[APPLICATIONFOLDER]" />
+            </Component>
+          </Directory>
+        </Directory>
+      </Directory>
+      <Directory Id="ProgramMenuFolder">
+        <Directory Id="ApplicationProgramsFolder" Name="Spectra Media Studio">
+          <Component Id="ApplicationShortcut" Guid="D9281A4B-5510-4D3E-8F11-2910B3E44120">
+            <Shortcut Id="ApplicationStartMenuShortcut"
+                      Name="Spectra Media Studio"
+                      Description="Ultra HD Media Player &amp; Audio Studio"
+                      Target="[#SpectraExe]"
+                      WorkingDirectory="APPLICATIONFOLDER" />
+            <RemoveFolder Id="CleanUpShortCut" On="uninstall" />
+            <RegistryValue Root="HKCU" Key="Software\SpectraMediaStudio" Name="Shortcut" Type="integer" Value="1" KeyPath="yes" />
+          </Component>
+        </Directory>
+      </Directory>
+    </Directory>
+
+    <Feature Id="ProductFeature" Title="Spectra Media Studio" Level="1">
+      <ComponentRef Id="MainExecutable" />
+      <ComponentRef Id="ApplicationShortcut" />
+    </Feature>
+  </Product>
+</Wix>

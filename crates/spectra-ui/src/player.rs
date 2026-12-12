@@ -33,7 +33,18 @@ pub enum UiCommand {
     PasteFromClipboard,
     TakeSnapshot,
     ToggleOsFullscreen,
+    CheckForUpdates,
+    InstallAppUpdate,
+    RestartAppNow,
     QuitApp,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum UpdateBannerStatus {
+    None,
+    Available { version: String },
+    Downloading { version: String, progress_pct: u8, stage: String },
+    ReadyToRestart { version: String },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -74,6 +85,10 @@ pub struct SpectraPlayerView {
     pub auto_hide_fullscreen: bool,
     pub playlist_scroll: usize,
     pub pending_commands: Vec<UiCommand>,
+    pub update_banner: UpdateBannerStatus,
+    pub update_dismissed: bool,
+    pub update_action_btn: Option<Rect>,
+    pub update_dismiss_btn: Option<Rect>,
 
     // Menu bar state
     pub menubar_state: MenuBarState,
@@ -118,6 +133,10 @@ impl Default for SpectraPlayerView {
             auto_hide_fullscreen: true,
             playlist_scroll: 0,
             pending_commands: Vec::new(),
+            update_banner: UpdateBannerStatus::None,
+            update_dismissed: false,
+            update_action_btn: None,
+            update_dismiss_btn: None,
             menubar_state: MenuBarState::default(),
             top_areas: None,
             bottom_areas: None,
@@ -436,6 +455,60 @@ impl SpectraPlayerView {
             draw_text(surface, w, h, btx + 11, bty + 7, btxt, Color::rgb(251, 191, 36), 1);
         }
 
+        // 9c. Dynamic GitHub Release Update Notification Banner (like Antigravity / VS Code)
+        self.update_action_btn = None;
+        self.update_dismiss_btn = None;
+        if !self.update_dismissed {
+            let banner_info: Option<(String, Option<&str>, Color)> = match &self.update_banner {
+                UpdateBannerStatus::Available { version } => Some((
+                    format!("Spectra v{} available on GitHub", version),
+                    Some("Update Now"),
+                    Color::rgb(16, 185, 129),
+                )),
+                UpdateBannerStatus::Downloading { progress_pct, stage, .. } => Some((
+                    format!("{} ({}%)", stage, progress_pct),
+                    None,
+                    Color::rgb(56, 189, 248),
+                )),
+                UpdateBannerStatus::ReadyToRestart { version } => Some((
+                    format!("Spectra v{} installed! Restart to apply", version),
+                    Some("Restart Now"),
+                    Color::rgb(52, 211, 153),
+                )),
+                UpdateBannerStatus::None => None,
+            };
+
+            if let Some((msg, btn_lbl, accent)) = banner_info {
+                let msg_w = measure_text(&msg, 1);
+                let act_w = btn_lbl.map(|l| measure_text(l, 1) + 16).unwrap_or(0);
+                let dis_w = 20;
+                let total_w = (msg_w + act_w + dis_w + 34).min(w - 24);
+                let bx = (w - total_w) / 2;
+                let by = if self.show_controls { 74 } else { 16 };
+                let br = Rect::new(bx, by, total_w, 28);
+
+                fill_rounded_rect(surface, w, h, br, 7, Color::rgba(15, 23, 42, 242));
+                draw_rect_outline(surface, w, h, br, 1, accent);
+                draw_text(surface, w, h, bx + 12, by + 10, &msg, Color::WHITE, 1);
+
+                let mut rx = br.right() - dis_w - 6;
+                let drect = Rect::new(rx, by + 5, dis_w, 18);
+                fill_rounded_rect(surface, w, h, drect, 4, Color::rgba(255, 255, 255, 18));
+                draw_text(surface, w, h, drect.x + 6, drect.y + 5, "x", Color::rgb(148, 163, 184), 1);
+                self.update_dismiss_btn = Some(drect);
+
+                if let Some(lbl) = btn_lbl {
+                    rx -= act_w + 6;
+                    let arect = Rect::new(rx, by + 4, act_w, 20);
+                    let hov = self.hover_pos.map(|(hx, hy)| arect.contains(hx, hy)).unwrap_or(false);
+                    let bg = if hov { Color::rgb(125, 211, 252) } else { accent };
+                    fill_rounded_rect(surface, w, h, arect, 4, bg);
+                    draw_text(surface, w, h, arect.x + 8, arect.y + 6, lbl, Color::rgb(15, 23, 42), 1);
+                    self.update_action_btn = Some(arect);
+                }
+            }
+        }
+
         // 10. OSD Toast Pill (Top-Right below header, capped width so it stays clean)
         if let Some(ref osd) = self.osd_text {
             let short = if osd.chars().count() > 42 {
@@ -692,6 +765,11 @@ impl SpectraPlayerView {
             MenuAction::ViewMinimalView => self.show_controls = !self.show_controls,
 
             // Help
+            MenuAction::HelpCheckUpdates => {
+                self.update_dismissed = false;
+                self.show_osd("Checking GitHub for updates...");
+                self.pending_commands.push(UiCommand::CheckForUpdates);
+            }
             MenuAction::HelpAbout => self.show_about = !self.show_about,
             MenuAction::HelpShortcuts => {
                 self.active_modal = ActiveModal::Shortcuts;
@@ -968,6 +1046,28 @@ impl SpectraPlayerView {
                     }
                     return true;
                 }
+            }
+        }
+
+        // 4b. Dynamic Update Banner Clicks
+        if let Some(drect) = self.update_dismiss_btn {
+            if drect.contains(px, py) {
+                self.update_dismissed = true;
+                return true;
+            }
+        }
+        if let Some(arect) = self.update_action_btn {
+            if arect.contains(px, py) {
+                match self.update_banner {
+                    UpdateBannerStatus::Available { .. } => {
+                        self.pending_commands.push(UiCommand::InstallAppUpdate);
+                    }
+                    UpdateBannerStatus::ReadyToRestart { .. } => {
+                        self.pending_commands.push(UiCommand::RestartAppNow);
+                    }
+                    _ => {}
+                }
+                return true;
             }
         }
 

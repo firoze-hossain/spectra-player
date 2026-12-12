@@ -1,0 +1,167 @@
+name: Spectra CI & Cross-Platform Release
+
+on:
+  push:
+    branches: [ main, master ]
+    tags:
+      - 'v*'
+  pull_request:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  test-workspace:
+    name: Test & Verify (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ ubuntu-latest, macos-latest, windows-latest ]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Install Linux audio/windowing dev libraries
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libx11-dev libxcb1-dev libxkbcommon-dev libwayland-dev libasound2-dev
+      - name: Run workspace unit & integration tests
+        run: cargo test --workspace
+
+  package-linux:
+    name: Package Linux (.deb, .rpm, .tar.gz)
+    needs: test-workspace
+    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Install Linux build & packaging tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libx11-dev libxcb1-dev libxkbcommon-dev libwayland-dev libasound2-dev rpm
+          cargo install cargo-deb cargo-generate-rpm
+      - name: Resolve release version from tag
+        id: ver
+        run: |
+          TAG="${GITHUB_REF_NAME#v}"
+          if [[ ! "$TAG" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then TAG="0.1.0"; fi
+          echo "version=$TAG" >> "$GITHUB_OUTPUT"
+          sed -i -E "s/^version = "[^"]+"/version = "${TAG}"/" Cargo.toml
+      - name: Build .deb, .rpm, and portable .tar.gz
+        run: bash scripts/package-linux.sh "${{ steps.ver.outputs.version }}" "x86_64"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: spectra-linux-packages
+          path: dist/*
+
+  package-macos:
+    name: Package macOS ${{ matrix.arch_label }} (.dmg, .pkg, .tar.gz)
+    needs: test-workspace
+    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
+    runs-on: macos-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: aarch64-apple-darwin
+            arch_label: arm64
+          - target: x86_64-apple-darwin
+            arch_label: x86_64
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+      - name: Resolve release version from tag
+        id: ver
+        run: |
+          TAG="${GITHUB_REF_NAME#v}"
+          if [[ ! "$TAG" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then TAG="0.1.0"; fi
+          echo "version=$TAG" >> "$GITHUB_OUTPUT"
+          sed -i '' -E "s/^version = "[^"]+"/version = "${TAG}"/" Cargo.toml
+      - name: Build .dmg, .pkg, and portable .tar.gz (ad-hoc signed)
+        run: bash scripts/package-macos.sh "${{ steps.ver.outputs.version }}" "${{ matrix.target }}" "${{ matrix.arch_label }}"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: spectra-macos-${{ matrix.arch_label }}-packages
+          path: dist/*
+
+  package-windows:
+    name: Package Windows (.exe, .msi, .zip)
+    needs: test-workspace
+    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Install Inno Setup & WiX Toolset
+        shell: pwsh
+        run: |
+          choco install innosetup wixtoolset -y --no-progress
+          echo "C:\Program Files (x86)\Inno Setup 6" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          echo "C:\Program Files (x86)\WiX Toolset v3.14in" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+      - name: Resolve release version from tag
+        id: ver
+        shell: pwsh
+        run: |
+          $tag = $env:GITHUB_REF_NAME -replace '^v', ''
+          if ($tag -notmatch '^\d+\.\d+\.\d+$') { $tag = '0.1.0' }
+          "version=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+          (Get-Content Cargo.toml) -replace '^version = "[^"]+"', "version = `"$tag`"" | Set-Content Cargo.toml
+      - name: Build .exe setup, .msi installer, and portable .zip
+        shell: pwsh
+        run: pwsh -File scripts/package-windows.ps1 -Version "${{ steps.ver.outputs.version }}"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: spectra-windows-packages
+          path: dist/*
+
+  package-novaos:
+    name: Package NovaOS Ring-3 Source & Integration Bundle
+    needs: test-workspace
+    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Package NovaOS Spectra module
+        run: |
+          TAG="${GITHUB_REF_NAME#v}"
+          if [[ ! "$TAG" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then TAG="0.1.0"; fi
+          mkdir -p dist
+          tar -czf "dist/spectra-${TAG}-novaos-ring3.tar.gz" novaos crates/spectra-core crates/spectra-ui Cargo.toml
+      - uses: actions/upload-artifact@v4
+        with:
+          name: spectra-novaos-bundle
+          path: dist/*
+
+  github-release:
+    name: Publish GitHub Release
+    needs: [ package-linux, package-macos, package-windows, package-novaos ]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+      - name: Generate SHA256 checksums
+        run: |
+          cd release-assets
+          sha256sum * > SHA256SUMS.txt
+          ls -lh
+      - name: Publish Release to GitHub
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: release-assets/*

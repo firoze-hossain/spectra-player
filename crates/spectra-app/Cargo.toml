@@ -1,11 +1,11 @@
 [package]
 name = "spectra-app"
-version = "0.1.0"
-edition = "2021"
-authors = ["Md. Firoze Hossain <firoze.hossain@outlook.com>"]
-description = "Spectra standalone desktop media studio & player for Linux, NovaOS, and POSIX systems."
-license = "MIT"
-repository = "https://github.com/firoze-hossain/spectra-player"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Spectra standalone desktop media studio & player for Linux, macOS, Windows, and NovaOS."
 
 [[bin]]
 name = "spectra"
@@ -24,6 +24,32 @@ rfd = "0.18.0"
 arboard = { version = "3.7.0", default-features = false }
 libloading = "0.8.9"
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg"] }
+ureq = { version = "3.5.2", default-features = false, features = ["rustls", "gzip"] }
+tar = "0.4.46"
+flate2 = "1.1"
+zip = { version = "2", default-features = false, features = ["deflate"] }
 
 [target.'cfg(any(target_os = "macos", target_os = "windows"))'.dependencies]
 cpal = "0.18.2"
+
+[package.metadata.deb]
+name = "spectra-player"
+maintainer = "Md. Firoze Hossain <firoze.hossain@outlook.com>"
+copyright = "2026, Md. Firoze Hossain"
+license-file = ["../../README.md", "0"]
+extended-description = "Spectra Media Studio: Cross-platform VLC-class 4K/8K media player, 10-band EQ, 32-band FFT spectrum, and subtitle studio."
+section = "video"
+priority = "optional"
+assets = [
+    ["target/release/spectra", "usr/bin/spectra", "755"],
+    ["../../packaging/linux/spectra-player.desktop", "usr/share/applications/spectra-player.desktop", "644"],
+    ["../../packaging/icons/spectra.svg", "usr/share/icons/hicolor/scalable/apps/spectra-player.svg", "644"],
+]
+
+[package.metadata.generate-rpm]
+name = "spectra-player"
+assets = [
+    { source = "target/release/spectra", dest = "/usr/bin/spectra", mode = "755" },
+    { source = "../../packaging/linux/spectra-player.desktop", dest = "/usr/share/applications/spectra-player.desktop", mode = "644" },
+    { source = "../../packaging/icons/spectra.svg", dest = "/usr/share/icons/hicolor/scalable/apps/spectra-player.svg", mode = "644" },
+]

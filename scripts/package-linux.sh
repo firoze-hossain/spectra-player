@@ -1,0 +1,34 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+VERSION="${1:-$(grep -m1 '^version' Cargo.toml | sed -E 's/.*"([^"]+)".*/\1/')}"
+ARCH="${2:-x86_64}"
+mkdir -p dist
+
+echo "==> Building Spectra v${VERSION} for Linux (${ARCH})..."
+cargo build --release -p spectra-app
+
+# 1. Portable tar.gz archive (used by in-app GitHub auto-updater & portable users)
+STAGE="dist/spectra-${VERSION}-linux-${ARCH}"
+rm -rf "$STAGE"
+mkdir -p "$STAGE/share/applications" "$STAGE/share/icons/hicolor/scalable/apps"
+cp target/release/spectra "$STAGE/spectra"
+chmod +x "$STAGE/spectra"
+cp README.md "$STAGE/README.md"
+cp packaging/linux/spectra-player.desktop "$STAGE/share/applications/"
+cp packaging/icons/spectra.svg "$STAGE/share/icons/hicolor/scalable/apps/spectra-player.svg"
+tar -czf "dist/spectra-${VERSION}-linux-${ARCH}.tar.gz" -C dist "spectra-${VERSION}-linux-${ARCH}"
+rm -rf "$STAGE"
+
+# 2. Debian/Ubuntu .deb package
+if command -v cargo-deb >/dev/null 2>&1; then
+    cargo deb -p spectra-app --no-build --deb-version "${VERSION}" -o "dist/spectra-player_${VERSION}_amd64.deb"
+fi
+
+# 3. Fedora/RHEL/openSUSE .rpm package
+if command -v cargo-generate-rpm >/dev/null 2>&1; then
+    cargo generate-rpm -p crates/spectra-app --set-metadata="version=${VERSION}" -o "dist/spectra-player-${VERSION}-1.${ARCH}.rpm"
+fi
+
+ls -lh dist/

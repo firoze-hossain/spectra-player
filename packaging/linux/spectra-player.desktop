@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Spectra Media Studio
+GenericName=Media Player
+Comment=Cross-Platform 4K/8K Media Player, 10-Band EQ & Subtitle Studio
+Exec=spectra %U
+Icon=spectra-player
+Terminal=false
+Categories=AudioVideo;Audio;Video;Player;TV;
+MimeType=video/mp4;video/x-matroska;video/webm;video/x-msvideo;video/quicktime;video/x-flv;video/mp2t;video/mpeg;video/x-ms-wmv;video/3gpp;video/ogg;audio/mpeg;audio/flac;audio/x-wav;audio/ogg;audio/opus;audio/aac;audio/mp4;audio/x-m4a;audio/x-ms-wma;application/x-mpegURL;
+StartupNotify=true

@@ -20,7 +20,7 @@ pub fn render_about_dialog(surface: &mut [u32], surface_w: i32, surface_h: i32) 
     draw_text(surface, surface_w, surface_h, dialog_x + 27, dialog_y + 21, ">", Color::rgb(15, 23, 42), 2);
 
     draw_text(surface, surface_w, surface_h, dialog_x + 58, dialog_y + 16, "Spectra Media Studio", Color::WHITE, 2);
-    draw_text(surface, surface_w, surface_h, dialog_x + 58, dialog_y + 36, "v2.0.0 — Dynamic Cross-Platform A/V Engine", Color::rgb(56, 189, 248), 1);
+    draw_text(surface, surface_w, surface_h, dialog_x + 58, dialog_y + 36, &format!("v{} — Dynamic Cross-Platform A/V Engine", env!("CARGO_PKG_VERSION")), Color::rgb(56, 189, 248), 1);
 
     fill_rect(surface, surface_w, surface_h, Rect::new(dialog_x + 16, dialog_y + 54, dialog_w - 32, 1), Color::rgb(51, 65, 85));
 

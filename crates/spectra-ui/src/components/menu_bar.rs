@@ -72,6 +72,7 @@ pub enum MenuAction {
     ViewMinimalView,
 
     // Help Menu
+    HelpCheckUpdates,
     HelpAbout,
     HelpShortcuts,
 }
@@ -230,6 +231,8 @@ pub fn get_menu_items(menu_idx: usize, engine: &MediaPlayerEngine, show_viz: boo
             MenuItemDef::item("Minimal Interface Mode", "Ctrl+H", MenuAction::ViewMinimalView),
         ],
         7 => vec![
+            MenuItemDef::item("Check for Updates...", "Ctrl+U", MenuAction::HelpCheckUpdates),
+            MenuItemDef::separator(),
             MenuItemDef::item("About Spectra...", "F1", MenuAction::HelpAbout),
             MenuItemDef::item("Keyboard Shortcuts", "?", MenuAction::HelpShortcuts),
         ],

@@ -7,11 +7,14 @@
 #![allow(unused)]
 
 mod audio_out;
+mod updater;
 
 use spectra_core::demux::detect::{AUDIO_EXTENSIONS, PLAYLIST_EXTENSIONS, SUBTITLE_EXTENSIONS, VIDEO_EXTENSIONS};
 use spectra_core::types::MediaFormat;
 use spectra_ui::components::input_modal::ActiveModal;
+use spectra_ui::player::UpdateBannerStatus;
 use spectra_ui::{SpectraPlayerView, UiCommand};
+use updater::{restart_application, AppUpdater, UpdateState};
 
 use std::env;
 use std::num::NonZeroU32;
@@ -59,7 +62,7 @@ fn save_png_or_ppm(path: &str, surface: &[u32], width: usize, height: usize) -> 
 
 fn print_banner() {
     println!("============================================================");
-    println!("   SPECTRA v2.0.0 (Dynamic Cross-Platform Media Studio)");
+    println!("   SPECTRA v{} (Dynamic Cross-Platform Media Studio)", updater::CURRENT_VERSION);
     println!("   4K UHD & 8K Video • Real 10-Band EQ & FFT • Subtitles");
     println!("   MKV • MP4 • WebM • AVI • MOV • FLV • TS • FLAC • MP3 • OPUS");
     println!("   macOS • Linux • Windows • NovaOS Default Media Player");
@@ -106,7 +109,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 return Ok(());
             }
             "--version" | "-v" => {
-                println!("Spectra 2.0.0 (Dynamic Cross-Platform Engine: Linux, macOS, Windows & NovaOS)");
+                println!("Spectra {} (Dynamic Cross-Platform Engine: Linux, macOS, Windows & NovaOS)", updater::CURRENT_VERSION);
                 return Ok(());
             }
             "--info" => open_info = true,
@@ -227,6 +230,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 struct SpectraDesktopApp {
     view: Arc<Mutex<SpectraPlayerView>>,
+    updater: AppUpdater,
+    last_update_msg_shown: String,
     window: Option<Arc<Window>>,
     context: Option<softbuffer::Context<Arc<Window>>>,
     surface: Option<softbuffer::Surface<Arc<Window>, Arc<Window>>>,
@@ -252,9 +257,16 @@ impl SpectraDesktopApp {
         } else {
             println!("[Spectra] Audio Output: Silent fallback (no OS audio device)");
         }
+        let updater = AppUpdater::new();
+        // Check GitHub Releases silently on startup (skips automatically inside NovaOS runtime)
+        if !AppUpdater::is_novaos_environment() && std::env::var_os("SPECTRA_NO_UPDATE_CHECK").is_none() {
+            updater.check_for_updates_async(true);
+        }
         let now = Instant::now();
         Self {
             view: shared,
+            updater,
+            last_update_msg_shown: String::new(),
             window: None,
             context: None,
             surface: None,
@@ -272,7 +284,59 @@ impl SpectraDesktopApp {
         }
     }
 
+    fn sync_updater_ui(&mut self) {
+        let snap = self.updater.snapshot();
+        let Ok(mut v) = self.view.lock() else {
+            return;
+        };
+        match snap {
+            UpdateState::Idle | UpdateState::Checking => {}
+            UpdateState::UpToDate(ver) => {
+                v.update_banner = UpdateBannerStatus::None;
+                let msg = format!("Spectra v{} is up to date", ver);
+                if self.last_update_msg_shown != msg {
+                    self.last_update_msg_shown = msg.clone();
+                    v.show_osd(msg);
+                }
+            }
+            UpdateState::Available(rel) => {
+                v.update_banner = UpdateBannerStatus::Available {
+                    version: rel.version,
+                };
+            }
+            UpdateState::Downloading {
+                version,
+                progress_pct,
+                stage,
+            } => {
+                v.update_banner = UpdateBannerStatus::Downloading {
+                    version,
+                    progress_pct,
+                    stage,
+                };
+            }
+            UpdateState::ReadyToRestart { version, .. } => {
+                v.update_banner = UpdateBannerStatus::ReadyToRestart { version };
+            }
+            UpdateState::NovaOsManaged { msg } => {
+                v.update_banner = UpdateBannerStatus::None;
+                if self.last_update_msg_shown != msg {
+                    self.last_update_msg_shown = msg.clone();
+                    v.show_osd(msg);
+                }
+            }
+            UpdateState::Error(err) => {
+                v.update_banner = UpdateBannerStatus::None;
+                if self.last_update_msg_shown != err {
+                    self.last_update_msg_shown = err.clone();
+                    v.show_osd(err);
+                }
+            }
+        }
+    }
+
     fn process_ui_commands(&mut self, event_loop: &ActiveEventLoop) {
+        self.sync_updater_ui();
         let cmds = {
             let Ok(mut v) = self.view.lock() else {
                 return;
@@ -377,6 +441,24 @@ impl SpectraDesktopApp {
                     if let Some(ref win) = self.window {
                         let fs = self.view.lock().map(|v| v.is_fullscreen).unwrap_or(false);
                         win.set_fullscreen(if fs { Some(Fullscreen::Borderless(None)) } else { None });
+                    }
+                }
+                UiCommand::CheckForUpdates => {
+                    self.last_update_msg_shown.clear();
+                    self.updater.check_for_updates_async(false);
+                }
+                UiCommand::InstallAppUpdate => {
+                    if let UpdateState::Available(rel) = self.updater.snapshot() {
+                        self.updater.download_and_install_async(rel);
+                    }
+                }
+                UiCommand::RestartAppNow => {
+                    if let UpdateState::ReadyToRestart { installed_path, .. } = self.updater.snapshot() {
+                        if let Err(e) = restart_application(&installed_path) {
+                            if let Ok(mut v) = self.view.lock() {
+                                v.show_osd(e);
+                            }
+                        }
                     }
                 }
                 UiCommand::QuitApp => {
@@ -553,6 +635,11 @@ impl ApplicationHandler for SpectraDesktopApp {
                                 let deg = (v.engine.video_synth.adjustments.rotate_deg + 90) % 360;
                                 v.engine.video_synth.adjustments.rotate_deg = deg;
                                 v.show_osd(format!("Rotation: {} deg", deg));
+                            }
+                            "u" => {
+                                v.update_dismissed = false;
+                                v.show_osd("Checking GitHub for updates...");
+                                v.pending_commands.push(UiCommand::CheckForUpdates);
                             }
                             "q" => event_loop.exit(),
                             _ => {}
