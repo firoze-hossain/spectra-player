@@ -21,14 +21,14 @@ cp packaging/icons/spectra.svg "$STAGE/share/icons/hicolor/scalable/apps/spectra
 tar -czf "dist/spectra-${VERSION}-linux-${ARCH}.tar.gz" -C dist "spectra-${VERSION}-linux-${ARCH}"
 rm -rf "$STAGE"
 
-# 2. Debian/Ubuntu .deb package
+# 2. Debian / Ubuntu .deb package
 if command -v cargo-deb >/dev/null 2>&1; then
     cargo deb -p spectra-app --no-build --deb-version "${VERSION}" -o "dist/spectra-player_${VERSION}_amd64.deb"
 fi
 
-# 3. Fedora/RHEL/openSUSE .rpm package
+# 3. Fedora / RHEL / openSUSE .rpm package
 if command -v cargo-generate-rpm >/dev/null 2>&1; then
-    cargo generate-rpm -p crates/spectra-app --set-metadata "version=\"${VERSION}\"" -o "dist/spectra-player-${VERSION}-1.${ARCH}.rpm"
+    cargo generate-rpm --manifest-path crates/spectra-app/Cargo.toml --set-metadata "version=\"${VERSION}\"" -o "dist/spectra-player-${VERSION}-1.${ARCH}.rpm"
 fi
 
 ls -lh dist/
