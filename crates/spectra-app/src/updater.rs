@@ -483,7 +483,7 @@ pub fn is_newer_version(latest: &str, current: &str) -> bool {
 }
 
 fn extract_json_string(json: &str, key: &str) -> Option<String> {
-    let needle = format!(""{key}"");
+    let needle = format!("\"{key}\"");
     let key_pos = json.find(&needle)?;
     let after_key = &json[key_pos + needle.len()..];
     let colon = after_key.find(':')?;
@@ -494,15 +494,14 @@ fn extract_json_string(json: &str, key: &str) -> Option<String> {
     let mut out = String::new();
     let mut chars = after_colon[1..].chars();
     while let Some(ch) = chars.next() {
-        if ch == '\' {
+        if ch == '\\' {
             if let Some(esc) = chars.next() {
                 match esc {
                     '"' => out.push('"'),
-                    '\' => out.push('\'),
-                    'n' => out.push('
-'),
-                    'r' => out.push(''),
-                    't' => out.push('	'),
+                    '\\' => out.push('\\'),
+                    'n' => out.push('\n'),
+                    'r' => out.push('\r'),
+                    't' => out.push('\t'),
                     _ => out.push(esc),
                 }
             }
@@ -517,22 +516,22 @@ fn extract_json_string(json: &str, key: &str) -> Option<String> {
 
 fn extract_release_assets(json: &str) -> Vec<ReleaseAsset> {
     let mut out = Vec::new();
-    let Some(assets_pos) = json.find(""assets"") else {
+    let Some(assets_pos) = json.find("\"assets\"") else {
         return out;
     };
     let slice = &json[assets_pos..];
     let mut search_from = 0usize;
-    while let Some(rel_url_pos) = slice[search_from..].find(""browser_download_url"") {
+    while let Some(rel_url_pos) = slice[search_from..].find("\"browser_download_url\"") {
         let abs_pos = search_from + rel_url_pos;
         let url = extract_json_string(&slice[abs_pos..], "browser_download_url").unwrap_or_default();
         let window_start = abs_pos.saturating_sub(1200);
         let window = &slice[window_start..abs_pos];
         let name = window
-            .rfind(""name"")
+            .rfind("\"name\"")
             .and_then(|np| extract_json_string(&window[np..], "name"))
             .unwrap_or_default();
         let size = window
-            .rfind(""size"")
+            .rfind("\"size\"")
             .and_then(|sp| {
                 let after = &window[sp + 6..];
                 let colon = after.find(':')?;
