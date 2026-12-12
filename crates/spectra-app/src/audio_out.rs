@@ -254,7 +254,7 @@ fn run_cpal(
         return;
     };
     let channels = supported.channels().max(1) as usize;
-    let dev_rate = supported.sample_rate().0;
+    let dev_rate = supported.sample_rate();
     let sample_fmt = supported.sample_format();
     let config = cpal::StreamConfig {
         channels: supported.channels(),
@@ -276,7 +276,7 @@ fn run_cpal(
     let mut scratch = Vec::with_capacity(4096);
     let stream = match sample_fmt {
         cpal::SampleFormat::I16 => device.build_output_stream(
-            &config,
+            config,
             move |data: &mut [i16], _| {
                 let out_frames = data.len() / channels;
                 let src_frames = pull_resampled(&view_cb, out_frames, &mut scratch);
@@ -294,7 +294,7 @@ fn run_cpal(
             None,
         ),
         cpal::SampleFormat::U16 => device.build_output_stream(
-            &config,
+            config,
             move |data: &mut [u16], _| {
                 let out_frames = data.len() / channels;
                 let src_frames = pull_resampled(&view_cb, out_frames, &mut scratch);
@@ -312,7 +312,7 @@ fn run_cpal(
             None,
         ),
         _ => device.build_output_stream(
-            &config,
+            config,
             move |data: &mut [f32], _| {
                 let out_frames = data.len() / channels;
                 let src_frames = pull_resampled(&view_cb, out_frames, &mut scratch);
