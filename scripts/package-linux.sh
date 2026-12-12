@@ -28,7 +28,7 @@ fi
 
 # 3. Fedora/RHEL/openSUSE .rpm package
 if command -v cargo-generate-rpm >/dev/null 2>&1; then
-    cargo generate-rpm -p crates/spectra-app --set-metadata="version=${VERSION}" -o "dist/spectra-player-${VERSION}-1.${ARCH}.rpm"
+    cargo generate-rpm -p crates/spectra-app --set-metadata "version=\"${VERSION}\"" -o "dist/spectra-player-${VERSION}-1.${ARCH}.rpm"
 fi
 
 ls -lh dist/
