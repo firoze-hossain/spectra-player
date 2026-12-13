@@ -134,6 +134,12 @@ impl MobilePlayerHandle {
             .unwrap_or(false)
     }
 
+    pub fn set_external_video_surface(&self, active: bool) {
+        if let Ok(mut view) = self.view.lock() {
+            view.external_video_surface = active;
+        }
+    }
+
     pub fn render_into(&self, delta_ms: u64, width: usize, height: usize, out_argb: &mut [u32]) {
         let pixel_count = match width.checked_mul(height) {
             Some(n) if n > 0 && out_argb.len() >= n => n,

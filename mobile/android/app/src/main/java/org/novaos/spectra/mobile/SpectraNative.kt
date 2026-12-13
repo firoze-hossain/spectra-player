@@ -37,6 +37,7 @@ class SpectraNative {
     external fun pasteText(handle: Long, text: String)
     external fun showOsd(handle: Long, msg: String)
     external fun isFullscreen(handle: Long): Boolean
+    external fun setExternalVideoSurface(handle: Long, active: Boolean)
     external fun nextTrack(handle: Long)
     external fun previousTrack(handle: Long)
     external fun play(handle: Long)

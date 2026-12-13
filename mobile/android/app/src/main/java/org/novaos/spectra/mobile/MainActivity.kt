@@ -6,12 +6,15 @@ import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Paint
+import android.graphics.PixelFormat
+import android.graphics.PorterDuff
 import android.graphics.Rect
 import android.media.AudioAttributes
 import android.media.AudioFormat
 import android.media.AudioTrack
 import android.net.Uri
 import android.os.Bundle
+import android.os.Process
 import android.os.SystemClock
 import android.provider.OpenableColumns
 import android.view.MotionEvent
@@ -39,6 +42,8 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
     private var handle: Long = 0L
 
     private lateinit var surfaceView: SurfaceView
+    private lateinit var videoSurfaceView: SurfaceView
+    private lateinit var videoPlayer: AndroidVideoPlayer
     private val rendering = AtomicBoolean(false)
     private val audioRunning = AtomicBoolean(false)
 
@@ -81,6 +86,7 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
             uri ?: return@registerForActivityResult
             val cachedPath = copyUriToCache(uri) ?: return@registerForActivityResult
             native.openPath(handle, cachedPath)
+            videoPlayer.open(cachedPath)
         }
 
     private val openMultipleLauncher =
@@ -89,6 +95,7 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
             val paths = uris.mapNotNull { copyUriToCache(it) }
             if (paths.isNotEmpty()) {
                 native.openMultiplePaths(handle, paths.toTypedArray())
+                videoPlayer.open(paths.first())
             }
         }
 
@@ -120,13 +127,47 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
         native = SpectraNative()
         handle = native.createHandle()
 
+        videoPlayer = AndroidVideoPlayer(
+            getPositionMs = { if (handle != 0L) native.getPositionMs(handle) else 0L },
+            getState = { if (handle != 0L) native.getState(handle) else 0 },
+            onVideoActiveChanged = { active ->
+                if (handle != 0L) {
+                    native.setExternalVideoSurface(handle, active)
+                }
+            },
+        )
+
         val root = FrameLayout(this).apply {
             setBackgroundColor(android.graphics.Color.BLACK)
         }
+        // Bottom layer: hardware-accelerated MediaCodec video Surface (H.264 High, HEVC, VP9, AV1)
+        videoSurfaceView = SurfaceView(this).apply {
+            holder.addCallback(object : SurfaceHolder.Callback {
+                override fun surfaceCreated(holder: SurfaceHolder) {
+                    videoPlayer.setSurface(holder.surface)
+                }
+                override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
+                    videoPlayer.setSurface(holder.surface)
+                }
+                override fun surfaceDestroyed(holder: SurfaceHolder) {
+                    videoPlayer.setSurface(null)
+                }
+            })
+        }
+        // Top layer: translucent Spectra UI overlay (menus, controls, subtitles, EQ, standby stage)
         surfaceView = SurfaceView(this).apply {
+            setZOrderOnTop(true)
+            holder.setFormat(PixelFormat.TRANSLUCENT)
             holder.addCallback(this@MainActivity)
             setOnTouchListener { _, event -> handleTouch(event) }
         }
+        root.addView(
+            videoSurfaceView,
+            FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT
+            )
+        )
         root.addView(
             surfaceView,
             FrameLayout.LayoutParams(
@@ -167,6 +208,7 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
     }
 
     override fun onDestroy() {
+        videoPlayer.stop()
         stopRenderLoop()
         stopAudioLoop()
         if (handle != 0L) {
@@ -301,6 +343,7 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
                 }
                 if (canvas != null) {
                     try {
+                        canvas.drawColor(android.graphics.Color.TRANSPARENT, PorterDuff.Mode.CLEAR)
                         canvas.drawBitmap(bmp, null, Rect(0, 0, sw, sh), paint)
                     } finally {
                         try {
@@ -337,7 +380,7 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
         val channelConfig = AudioFormat.CHANNEL_OUT_STEREO
         val encoding = AudioFormat.ENCODING_PCM_FLOAT
         val minBuf = AudioTrack.getMinBufferSize(sampleRate, channelConfig, encoding)
-            .coerceAtLeast(4096)
+            .coerceAtLeast(8192)
 
         val track = AudioTrack.Builder()
             .setAudioAttributes(
@@ -353,7 +396,7 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
                     .setEncoding(encoding)
                     .build()
             )
-            .setBufferSizeInBytes(minBuf * 2)
+            .setBufferSizeInBytes(minBuf * 4)
             .setTransferMode(AudioTrack.MODE_STREAM)
             .build()
 
@@ -361,6 +404,7 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
         track.play()
 
         audioThread = thread(name = "spectra-audio", start = true) {
+            Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_AUDIO)
             val pcmBuf = FloatArray(1024 * 2) // 1024 stereo frames per pull
             while (audioRunning.get() && handle != 0L) {
                 native.pullAudio(handle, pcmBuf)
@@ -389,6 +433,7 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
         val uri = intent?.data ?: return
         val path = copyUriToCache(uri) ?: return
         native.openPath(handle, path)
+        videoPlayer.open(path)
     }
 
     private fun copyUriToCache(uri: Uri): String? {

@@ -420,14 +420,22 @@ pub struct MenuBarLayout {
 impl MenuBarLayout {
     pub fn new(surface_w: i32) -> Self {
         let bar_h = 24;
-        let mut cur_x = 6;
+        let count = MENU_TITLES.len() as i32;
+        let total_text_w: i32 = MENU_TITLES.iter().map(|t| measure_text(t, 1)).sum();
+        // Dynamically shrink padding & gap on narrow mobile portrait screens so "Help" is never clipped.
+        let avail = (surface_w - 8).max(total_text_w + count * 4);
+        let raw_extra = (avail - total_text_w).max(0);
+        let gap = if surface_w < 440 { 1 } else { 2 };
+        let extra_after_gaps = (raw_extra - gap * (count - 1)).max(0);
+        let pad_total = (extra_after_gaps / count).clamp(4, 14);
+        let mut cur_x = 4;
         let mut rects = [Rect::new(0, 0, 0, 0); 8];
 
         for (i, &title) in MENU_TITLES.iter().enumerate() {
             let text_w = measure_text(title, 1);
-            let btn_w = text_w + 14;
+            let btn_w = text_w + pad_total;
             rects[i] = Rect::new(cur_x, 1, btn_w, bar_h - 2);
-            cur_x += btn_w + 2;
+            cur_x += btn_w + gap;
         }
 
         Self {
@@ -459,7 +467,9 @@ pub fn render_menu_bar(
         }
 
         let text_col = if is_active { Color::WHITE } else { Color::rgb(226, 232, 240) };
-        draw_text(surface, surface_w, surface_h, r.x + 7, r.y + 4, title, text_col, 1);
+        let text_w = measure_text(title, 1);
+        let tx = r.x + ((r.w - text_w).max(0)) / 2;
+        draw_text(surface, surface_w, surface_h, tx, r.y + 4, title, text_col, 1);
     }
 
     if let Some(menu_idx) = state.active_menu {

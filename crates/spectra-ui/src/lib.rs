@@ -146,6 +146,14 @@ mod tests {
             let mut surface = vec![0u32; w * h];
             view.render(&mut surface, w, h);
 
+            // All 8 menu bar items (including "Help") must fit cleanly inside screen width
+            let menu_layout = components::menu_bar::MenuBarLayout::new(w as i32);
+            assert!(
+                menu_layout.menu_rects[7].right() <= w as i32,
+                "Help menu clipped at {w}x{h}: {:?}",
+                menu_layout.menu_rects[7]
+            );
+
             // Standby buttons must fit completely inside screen bounds
             let idle = view.idle_areas.as_ref().unwrap();
             for btn in [idle.open_file_btn, idle.open_folder_btn, idle.open_stream_btn] {

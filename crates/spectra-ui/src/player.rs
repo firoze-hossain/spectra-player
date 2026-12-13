@@ -83,6 +83,7 @@ pub struct SpectraPlayerView {
     pub is_shuffling: bool,
     pub is_scrubbing: bool,
     pub auto_hide_fullscreen: bool,
+    pub external_video_surface: bool,
     pub playlist_scroll: usize,
     pub pending_commands: Vec<UiCommand>,
     pub update_banner: UpdateBannerStatus,
@@ -131,6 +132,7 @@ impl Default for SpectraPlayerView {
             is_shuffling: false,
             is_scrubbing: false,
             auto_hide_fullscreen: true,
+            external_video_surface: false,
             playlist_scroll: 0,
             pending_commands: Vec::new(),
             update_banner: UpdateBannerStatus::None,
@@ -240,7 +242,11 @@ impl SpectraPlayerView {
                 self.engine.video_synth.adjustments.zoom,
             );
 
-            if let Some(frame) = self.engine.current_video_frame(vp.w.max(2) as u32, vp.h.max(2) as u32) {
+            if self.external_video_surface {
+                // Leave the center viewport fully transparent so the native mobile hardware
+                // video SurfaceView (Android MediaCodec / iOS AVPlayerLayer) shows through cleanly.
+                surface.fill(0x0000_0000);
+            } else if let Some(frame) = self.engine.current_video_frame(vp.w.max(2) as u32, vp.h.max(2) as u32) {
                 blit_video_frame(surface, w, h, vp, &frame);
             } else {
                 fill_rect(surface, w, h, Rect::new(0, 0, w, h), Color::BLACK);

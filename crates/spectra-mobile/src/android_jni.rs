@@ -259,14 +259,21 @@ pub extern "system" fn Java_org_novaos_spectra_mobile_SpectraNative_renderFrame(
         return;
     }
 
-    let mut local_argb = vec![0xFF00_0000u32; pixel_count];
-    unsafe {
-        (*(handle as *mut MobilePlayerHandle)).render_into(delta_ms as u64, w, h, &mut local_argb);
+    let mut scratch = match unsafe { (*(handle as *mut MobilePlayerHandle)).frame_argb.lock() } {
+        Ok(g) => g,
+        Err(_) => return,
+    };
+    if scratch.len() != pixel_count {
+        scratch.resize(pixel_count, 0xFF00_0000);
+    }
+    if let Ok(mut view) = unsafe { (*(handle as *mut MobilePlayerHandle)).view.lock() } {
+        view.tick(delta_ms as u64);
+        view.render(&mut scratch[..pixel_count], w, h);
     }
 
-    // Reinterpret ARGB u32 slice as JNI jint slice (identical 32-bit layout)
+    // Reinterpret ARGB u32 slice as JNI jint slice (identical 32-bit layout) without extra Vec allocation.
     let jint_slice =
-        unsafe { std::slice::from_raw_parts(local_argb.as_ptr() as *const jint, pixel_count) };
+        unsafe { std::slice::from_raw_parts(scratch.as_ptr() as *const jint, pixel_count) };
     let _ = env.set_int_array_region(&argb_out, 0, jint_slice);
 }
 
@@ -530,6 +537,20 @@ pub extern "system" fn Java_org_novaos_spectra_mobile_SpectraNative_openMultiple
     if !collected.is_empty() {
         unsafe {
             (*(handle as *mut MobilePlayerHandle)).open_multiple_paths(&collected);
+        }
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_org_novaos_spectra_mobile_SpectraNative_setExternalVideoSurface(
+    _env: JNIEnv,
+    _class: JClass,
+    handle: jlong,
+    active: jboolean,
+) {
+    if handle != 0 {
+        unsafe {
+            (*(handle as *mut MobilePlayerHandle)).set_external_video_surface(active == JNI_TRUE);
         }
     }
 }
