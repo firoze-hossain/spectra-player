@@ -471,10 +471,20 @@ impl ApplicationHandler for SpectraDesktopApp {
         if self.window.is_some() {
             return;
         }
-        let attrs = Window::default_attributes()
+        let mut attrs = Window::default_attributes()
             .with_title("Spectra - Ultra HD Media Studio & Player")
             .with_inner_size(LogicalSize::new(DEFAULT_WIDTH as u32, DEFAULT_HEIGHT as u32))
             .with_min_inner_size(LogicalSize::new(480, 320));
+        if let Some(icon) = build_app_icon() {
+            attrs = attrs.with_window_icon(Some(icon));
+        }
+        #[cfg(target_os = "linux")]
+        {
+            use winit::platform::wayland::WindowAttributesExtWayland;
+            use winit::platform::x11::WindowAttributesExtX11;
+            attrs = WindowAttributesExtX11::with_name(attrs, "spectra-player", "spectra-player");
+            attrs = WindowAttributesExtWayland::with_name(attrs, "spectra-player", "spectra-player");
+        }
         let win = Arc::new(event_loop.create_window(attrs).expect("Create desktop window"));
         let is_fs = self.view.lock().map(|v| v.is_fullscreen).unwrap_or(false);
         if is_fs {
@@ -757,6 +767,59 @@ impl ApplicationHandler for SpectraDesktopApp {
         }
         event_loop.set_control_flow(ControlFlow::WaitUntil(self.next_redraw_at));
     }
+}
+
+/// Generates a crisp 64x64 RGBA Spectra icon embedded in the executable so Linux dock,
+/// Windows taskbar, and macOS always display a proper icon regardless of theme cache.
+fn build_app_icon() -> Option<winit::window::Icon> {
+    const SIZE: u32 = 64;
+    let mut rgba = vec![0u8; (SIZE * SIZE * 4) as usize];
+    let s = SIZE as f32;
+    for y in 0..SIZE {
+        for x in 0..SIZE {
+            let fx = (x as f32 + 0.5) / s;
+            let fy = (y as f32 + 0.5) / s;
+
+            // Rounded-square SDF
+            let qx = (fx - 0.5).abs() - 0.34;
+            let qy = (fy - 0.5).abs() - 0.34;
+            let dist = (qx.max(0.0).hypot(qy.max(0.0))) + qx.max(qy).min(0.0) - 0.14;
+            if dist > 0.015 {
+                continue;
+            }
+            let edge_alpha = ((0.015 - dist) / 0.03).clamp(0.0, 1.0);
+
+            // Cyan -> Deep Blue diagonal gradient background
+            let t = (fx * 0.6 + fy * 0.4).clamp(0.0, 1.0);
+            let mut r = 10.0 + 18.0 * (1.0 - t);
+            let mut g = 34.0 + 146.0 * (1.0 - t);
+            let mut b = 82.0 + 170.0 * (1.0 - t);
+
+            // Inner glowing border
+            if dist > -0.025 {
+                r = r * 0.4 + 45.0 * 0.6;
+                g = g * 0.4 + 212.0 * 0.6;
+                b = b * 0.4 + 255.0 * 0.6;
+            }
+
+            // Crisp white play triangle centered inside the badge
+            let px = fx - 0.38;
+            let py = fy - 0.50;
+            let in_tri = px >= 0.0 && px <= 0.31 && py.abs() <= (0.31 - px) * 0.68;
+            if in_tri {
+                r = 245.0;
+                g = 252.0;
+                b = 255.0;
+            }
+
+            let idx = ((y * SIZE + x) * 4) as usize;
+            rgba[idx] = r.clamp(0.0, 255.0) as u8;
+            rgba[idx + 1] = g.clamp(0.0, 255.0) as u8;
+            rgba[idx + 2] = b.clamp(0.0, 255.0) as u8;
+            rgba[idx + 3] = (edge_alpha * 255.0).round() as u8;
+        }
+    }
+    winit::window::Icon::from_rgba(rgba, SIZE, SIZE).ok()
 }
 
 fn run_desktop_app(view: SpectraPlayerView) -> Result<(), Box<dyn std::error::Error>> {

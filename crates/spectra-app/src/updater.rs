@@ -117,7 +117,14 @@ impl AppUpdater {
                 match res {
                     Ok(rel) => {
                         if is_newer_version(&rel.version, CURRENT_VERSION) {
-                            *s = UpdateState::Available(rel);
+                            if rel.asset.is_some() {
+                                *s = UpdateState::Available(rel);
+                            } else if !silent_if_current {
+                                *s = UpdateState::Error(format!(
+                                    "Release {} is still publishing binaries — please retry in a moment.",
+                                    rel.tag_name
+                                ));
+                            }
                         } else if !silent_if_current {
                             *s = UpdateState::UpToDate(CURRENT_VERSION.to_string());
                         }
@@ -391,7 +398,37 @@ fn install_binary_atomically(new_bin: &Path, bin_name: &str) -> Result<PathBuf, 
     }
     fs::rename(&tmp_target, &user_target).map_err(|e| format!("Failed activating update binary: {e}"))?;
     clear_macos_quarantine(&user_target);
+    #[cfg(target_os = "linux")]
+    update_linux_user_desktop_entry(&user_target);
     Ok(user_target)
+}
+
+#[cfg(target_os = "linux")]
+fn update_linux_user_desktop_entry(installed_bin: &Path) {
+    let Some(home) = env::var_os("HOME") else {
+        return;
+    };
+    let apps_dir = PathBuf::from(home).join(".local/share/applications");
+    if fs::create_dir_all(&apps_dir).is_err() {
+        return;
+    }
+    let desktop_path = apps_dir.join("spectra-player.desktop");
+    let content = format!(
+        "[Desktop Entry]\n\
+         Type=Application\n\
+         Name=Spectra Media Studio\n\
+         GenericName=Media Player\n\
+         Comment=Cross-Platform 4K/8K Media Player, 10-Band EQ & Subtitle Studio\n\
+         Exec={} %U\n\
+         Icon=spectra-player\n\
+         Terminal=false\n\
+         Categories=AudioVideo;Audio;Video;Player;TV;\n\
+         MimeType=video/mp4;video/x-matroska;video/webm;video/x-msvideo;video/quicktime;video/x-flv;video/mp2t;video/mpeg;video/x-ms-wmv;video/3gpp;video/ogg;audio/mpeg;audio/flac;audio/x-wav;audio/ogg;audio/opus;audio/aac;audio/mp4;audio/x-m4a;audio/x-ms-wma;application/x-mpegURL;\n\
+         StartupNotify=true\n\
+         StartupWMClass=spectra-player\n",
+        installed_bin.display()
+    );
+    let _ = fs::write(desktop_path, content);
 }
 
 fn fallback_user_bin_dir() -> PathBuf {
@@ -519,41 +556,192 @@ fn extract_release_assets(json: &str) -> Vec<ReleaseAsset> {
     let Some(assets_pos) = json.find("\"assets\"") else {
         return out;
     };
-    let slice = &json[assets_pos..];
-    let mut search_from = 0usize;
-    while let Some(rel_url_pos) = slice[search_from..].find("\"browser_download_url\"") {
-        let abs_pos = search_from + rel_url_pos;
-        let url = extract_json_string(&slice[abs_pos..], "browser_download_url").unwrap_or_default();
-        let window_start = abs_pos.saturating_sub(1200);
-        let window = &slice[window_start..abs_pos];
-        let name = window
-            .rfind("\"name\"")
-            .and_then(|np| extract_json_string(&window[np..], "name"))
-            .unwrap_or_default();
-        let size = window
-            .rfind("\"size\"")
-            .and_then(|sp| {
-                let after = &window[sp + 6..];
-                let colon = after.find(':')?;
-                let num_str: String = after[colon + 1..]
-                    .trim_start()
-                    .chars()
-                    .take_while(|c| c.is_ascii_digit())
-                    .collect();
-                num_str.parse::<u64>().ok()
-            })
-            .unwrap_or(0);
+    let after_key = &json[assets_pos + 8..];
+    let Some(arr_start_rel) = after_key.find('[') else {
+        return out;
+    };
+    let arr_slice = &after_key[arr_start_rel + 1..];
 
-        if !name.is_empty() && !url.is_empty() {
-            out.push(ReleaseAsset {
-                name,
-                download_url: url,
-                size,
-            });
+    // Walk each top-level `{ ... }` object inside the JSON `assets` array with full
+    // brace & string-escape awareness (works regardless of nested `uploader` size or field order).
+    let bytes = arr_slice.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        let mut depth = 0i32;
+        let mut in_str = false;
+        let mut escape = false;
+        let mut obj_start: Option<usize> = None;
+
+        while i < bytes.len() {
+            let b = bytes[i];
+            if in_str {
+                if escape {
+                    escape = false;
+                } else if b == b'\\' {
+                    escape = true;
+                } else if b == b'"' {
+                    in_str = false;
+                }
+            } else {
+                match b {
+                    b'"' => in_str = true,
+                    b'{' => {
+                        if depth == 0 {
+                            obj_start = Some(i);
+                        }
+                        depth += 1;
+                    }
+                    b'}' => {
+                        depth -= 1;
+                        if depth == 0 {
+                            if let Some(start) = obj_start {
+                                let obj_json = &arr_slice[start..=i];
+                                let name = extract_top_level_string(obj_json, "name").unwrap_or_default();
+                                let url = extract_top_level_string(obj_json, "browser_download_url").unwrap_or_default();
+                                let size = extract_top_level_u64(obj_json, "size").unwrap_or(0);
+                                if !name.is_empty() && !url.is_empty() {
+                                    out.push(ReleaseAsset {
+                                        name,
+                                        download_url: url,
+                                        size,
+                                    });
+                                }
+                            }
+                            i += 1;
+                            break;
+                        }
+                    }
+                    b']' if depth == 0 => return out,
+                    _ => {}
+                }
+            }
+            i += 1;
         }
-        search_from = abs_pos + 22;
     }
     out
+}
+
+/// Extracts a string value for `key` at brace depth 1 inside a JSON object (ignores nested objects like `uploader`).
+fn extract_top_level_string(obj_json: &str, target_key: &str) -> Option<String> {
+    let bytes = obj_json.as_bytes();
+    let mut i = 0usize;
+    let mut depth = 0i32;
+    let mut in_str = false;
+    let mut escape = false;
+    let mut str_start = 0usize;
+
+    while i < bytes.len() {
+        let b = bytes[i];
+        if in_str {
+            if escape {
+                escape = false;
+            } else if b == b'\\' {
+                escape = true;
+            } else if b == b'"' {
+                in_str = false;
+                if depth == 1 {
+                    let key = &obj_json[str_start..i];
+                    if key == target_key {
+                        let rest = obj_json[i + 1..].trim_start();
+                        if let Some(after_colon) = rest.strip_prefix(':') {
+                            let val_start = after_colon.trim_start();
+                            if val_start.starts_with('"') {
+                                return parse_json_string_literal(val_start);
+                            }
+                        }
+                    }
+                }
+            }
+        } else {
+            match b {
+                b'"' => {
+                    in_str = true;
+                    str_start = i + 1;
+                }
+                b'{' | b'[' => depth += 1,
+                b'}' | b']' => depth -= 1,
+                _ => {}
+            }
+        }
+        i += 1;
+    }
+    None
+}
+
+/// Extracts a u64 numeric value for `key` at brace depth 1 inside a JSON object.
+fn extract_top_level_u64(obj_json: &str, target_key: &str) -> Option<u64> {
+    let bytes = obj_json.as_bytes();
+    let mut i = 0usize;
+    let mut depth = 0i32;
+    let mut in_str = false;
+    let mut escape = false;
+    let mut str_start = 0usize;
+
+    while i < bytes.len() {
+        let b = bytes[i];
+        if in_str {
+            if escape {
+                escape = false;
+            } else if b == b'\\' {
+                escape = true;
+            } else if b == b'"' {
+                in_str = false;
+                if depth == 1 {
+                    let key = &obj_json[str_start..i];
+                    if key == target_key {
+                        let rest = obj_json[i + 1..].trim_start();
+                        if let Some(after_colon) = rest.strip_prefix(':') {
+                            let num_str: String = after_colon
+                                .trim_start()
+                                .chars()
+                                .take_while(|c| c.is_ascii_digit())
+                                .collect();
+                            return num_str.parse::<u64>().ok();
+                        }
+                    }
+                }
+            }
+        } else {
+            match b {
+                b'"' => {
+                    in_str = true;
+                    str_start = i + 1;
+                }
+                b'{' | b'[' => depth += 1,
+                b'}' | b']' => depth -= 1,
+                _ => {}
+            }
+        }
+        i += 1;
+    }
+    None
+}
+
+fn parse_json_string_literal(s: &str) -> Option<String> {
+    let mut chars = s.chars();
+    if chars.next()? != '"' {
+        return None;
+    }
+    let mut out = String::new();
+    while let Some(ch) = chars.next() {
+        if ch == '\\' {
+            if let Some(esc) = chars.next() {
+                match esc {
+                    '"' => out.push('"'),
+                    '\\' => out.push('\\'),
+                    'n' => out.push('\n'),
+                    'r' => out.push('\r'),
+                    't' => out.push('\t'),
+                    _ => out.push(esc),
+                }
+            }
+        } else if ch == '"' {
+            return Some(out);
+        } else {
+            out.push(ch);
+        }
+    }
+    None
 }
 
 #[cfg(test)]
@@ -583,5 +771,43 @@ mod tests {
         let rel = parse_github_release_json(sample).unwrap();
         assert_eq!(rel.version, "1.0.0");
         assert!(rel.asset.is_some());
+    }
+
+    #[test]
+    fn test_github_release_json_with_large_uploader_object() {
+        // Real GitHub Releases JSON puts a ~1.4KB `uploader` object between `name` and `browser_download_url`.
+        let filler = "x".repeat(2000);
+        let sample = format!(
+            r#"{{
+                "tag_name": "v1.0.11",
+                "html_url": "https://github.com/firoze-hossain/spectra-player/releases/tag/v1.0.11",
+                "body": "Release notes",
+                "assets": [
+                    {{
+                        "name": "spectra-1.0.11-linux-x86_64.tar.gz",
+                        "size": 45000000,
+                        "uploader": {{ "login": "github-actions[bot]", "name": "wrong-nested-name", "bio": "{filler}" }},
+                        "browser_download_url": "https://example.com/spectra-1.0.11-linux-x86_64.tar.gz"
+                    }},
+                    {{
+                        "name": "Spectra-1.0.11-macos-arm64.tar.gz",
+                        "size": 42000000,
+                        "uploader": {{ "login": "github-actions[bot]", "bio": "{filler}" }},
+                        "browser_download_url": "https://example.com/Spectra-1.0.11-macos-arm64.tar.gz"
+                    }},
+                    {{
+                        "name": "Spectra-1.0.11-windows-x86_64.zip",
+                        "size": 48000000,
+                        "uploader": {{ "login": "github-actions[bot]", "bio": "{filler}" }},
+                        "browser_download_url": "https://example.com/Spectra-1.0.11-windows-x86_64.zip"
+                    }}
+                ]
+            }}"#
+        );
+        let rel = parse_github_release_json(&sample).unwrap();
+        assert_eq!(rel.version, "1.0.11");
+        let asset = rel.asset.expect("Should match platform asset even with 2KB nested uploader");
+        assert!(asset.name.contains("1.0.11"), "Must not pick nested uploader name: {}", asset.name);
+        assert_ne!(asset.size, 0);
     }
 }
