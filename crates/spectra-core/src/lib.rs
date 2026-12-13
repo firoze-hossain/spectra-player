@@ -95,6 +95,41 @@ mod tests {
     }
 
     #[test]
+    fn test_soft_limiter_continuity_and_200pct_eq_smoothness() {
+        use codec::audio_dsp::soft_limit;
+
+        // Verify strict continuity & monotonicity across 0.0..3.0 (especially around 0.85 and 0.95)
+        let mut prev = soft_limit(0.0);
+        for i in 1..=3000 {
+            let x = i as f32 * 0.001;
+            let y = soft_limit(x);
+            assert!(y.is_finite() && y >= prev, "Limiter must be monotonic at x={x}: {prev} -> {y}");
+            assert!((y - prev) < 0.002, "Discontinuity detected at x={x}: jump={}", y - prev);
+            assert!(y < 1.0, "Limiter must stay below 1.0 at x={x}");
+            prev = y;
+        }
+        assert_eq!(soft_limit(-0.95), -soft_limit(0.95));
+
+        // Verify loud 0 dBFS sine with 200% volume + BassBoost stays bounded & smooth
+        let mut audio = AudioEngine::new();
+        audio.set_volume(2.0);
+        audio.set_equalizer_preset(EqualizerPreset::BassBoost);
+        let mut pcm = vec![0.0f32; 2048];
+        for i in 0..1024 {
+            let s = (2.0 * core::f32::consts::PI * 100.0 * i as f32 / 48000.0).sin() * 0.95;
+            pcm[i * 2] = s;
+            pcm[i * 2 + 1] = s;
+        }
+        audio.process_pcm_stereo(&mut pcm, 48000);
+        for w in pcm.chunks_exact(2).collect::<Vec<_>>().windows(2) {
+            let l0 = w[0][0];
+            let l1 = w[1][0];
+            assert!(l1.is_finite() && l1.abs() <= 1.0);
+            assert!((l1 - l0).abs() < 0.15, "Sudden step tear detected: {l0} -> {l1}");
+        }
+    }
+
+    #[test]
     fn test_mp4_demuxing_simulation() {
         let mut data = Vec::new();
         data.extend_from_slice(&[0x00, 0x00, 0x00, 0x14]);

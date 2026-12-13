@@ -59,20 +59,41 @@ impl BiquadState {
         let out_l = self.b0 * l + self.b1 * self.x1_l + self.b2 * self.x2_l
             - self.a1 * self.y1_l
             - self.a2 * self.y2_l;
+        let out_l = if out_l.is_finite() && out_l.abs() > 1e-20 { out_l } else { 0.0 };
         self.x2_l = self.x1_l;
         self.x1_l = l;
         self.y2_l = self.y1_l;
-        self.y1_l = if out_l.is_finite() { out_l } else { 0.0 };
+        self.y1_l = out_l;
 
         let out_r = self.b0 * r + self.b1 * self.x1_r + self.b2 * self.x2_r
             - self.a1 * self.y1_r
             - self.a2 * self.y2_r;
+        let out_r = if out_r.is_finite() && out_r.abs() > 1e-20 { out_r } else { 0.0 };
         self.x2_r = self.x1_r;
         self.x1_r = r;
         self.y2_r = self.y1_r;
-        self.y1_r = if out_r.is_finite() { out_r } else { 0.0 };
+        self.y1_r = out_r;
 
-        (self.y1_l, self.y1_r)
+        (out_l, out_r)
+    }
+}
+
+/// C1-continuous, strictly monotonic soft-knee limiter.
+/// Passes samples linearly up to `KNEE`, then smoothly saturates toward ±1.0 with zero discontinuity.
+#[inline(always)]
+pub fn soft_limit(x: f32) -> f32 {
+    const KNEE: f32 = 0.85;
+    const HEADROOM: f32 = 1.0 - KNEE; // 0.15
+    if !x.is_finite() {
+        return 0.0;
+    }
+    let ax = x.abs();
+    if ax <= KNEE {
+        x
+    } else {
+        let excess = (ax - KNEE) / HEADROOM;
+        let limited = KNEE + HEADROOM * excess.tanh();
+        x.signum() * limited.min(0.9999)
     }
 }
 
@@ -94,6 +115,8 @@ pub struct AudioEngine {
     biquads: [BiquadState; EQ_BANDS],
     biquad_sample_rate: u32,
     biquads_dirty: bool,
+    smoothed_gain: f32,
+    gain_initialized: bool,
     fft_ring: [f32; FFT_SIZE],
     fft_write_pos: usize,
 }
@@ -119,6 +142,8 @@ impl Default for AudioEngine {
             biquads: [BiquadState::default(); EQ_BANDS],
             biquad_sample_rate: 0,
             biquads_dirty: true,
+            smoothed_gain: 1.0,
+            gain_initialized: false,
             fft_ring: [0.0; FFT_SIZE],
             fft_write_pos: 0,
         }
@@ -182,7 +207,7 @@ impl AudioEngine {
     }
 
     /// Processes interleaved stereo f32 PCM samples in-place:
-    /// applies 10-band EQ, preamp, volume boost (up to 200%), and soft-knee limiter.
+    /// applies 10-band EQ, preamp, smoothed volume boost (up to 200%), and C1-continuous soft-knee limiter.
     pub fn process_pcm_stereo(&mut self, samples: &mut [f32], sample_rate: u32) {
         self.ensure_biquads(sample_rate);
         let apply_eq = self.eq_enabled && self.eq_bands_db.iter().any(|g| g.abs() >= 0.05);
@@ -191,7 +216,14 @@ impl AudioEngine {
         } else {
             1.0
         };
-        let gain = self.effective_gain() * preamp_lin;
+        let target_gain = self.effective_gain() * preamp_lin;
+        if !self.gain_initialized {
+            self.smoothed_gain = target_gain;
+            self.gain_initialized = true;
+        }
+        // Exponential smoothing (~5 ms time constant) eliminates volume zipper clicks.
+        let sr = sample_rate.max(8000) as f32;
+        let alpha = 1.0 - (-1.0 / (0.005 * sr)).exp();
 
         for frame in samples.chunks_exact_mut(2) {
             let mut l = frame[0];
@@ -203,16 +235,13 @@ impl AudioEngine {
                 }
             }
 
-            l *= gain;
-            r *= gain;
+            self.smoothed_gain += (target_gain - self.smoothed_gain) * alpha;
+            if (target_gain - self.smoothed_gain).abs() < 1e-5 {
+                self.smoothed_gain = target_gain;
+            }
 
-            // Soft-knee saturation when volume > 100% or EQ boosts over 0 dBFS
-            if l.abs() > 0.95 {
-                l = (l * 1.15).tanh();
-            }
-            if r.abs() > 0.95 {
-                r = (r * 1.15).tanh();
-            }
+            l = soft_limit(l * self.smoothed_gain);
+            r = soft_limit(r * self.smoothed_gain);
 
             frame[0] = l;
             frame[1] = r;

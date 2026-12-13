@@ -867,9 +867,10 @@ impl MediaPlayerEngine {
             return;
         }
 
-        let needed = out_stereo.len();
+        let needed = out_stereo.len() & !1;
         let taken = if let Ok(mut q) = sess.audio_shared.ring.lock() {
-            let avail = q.len().min(needed);
+            // Always drain an even number of samples so L/R stereo channels never swap.
+            let avail = q.len().min(needed) & !1;
             for (i, sample) in q.drain(..avail).enumerate() {
                 out_stereo[i] = sample;
             }
@@ -885,6 +886,17 @@ impl MediaPlayerEngine {
                 .fetch_add(frames_taken, std::sync::atomic::Ordering::Release);
             self.audio
                 .process_pcm_stereo(&mut out_stereo[..taken], crate::codec::media_backend::TARGET_AUDIO_RATE);
+            // Smoothly fade the last few frames on a partial underrun to prevent click pops.
+            if taken < needed && taken >= 4 {
+                let fade_frames = (taken / 2).min(32);
+                let start_frame = (taken / 2) - fade_frames;
+                for i in 0..fade_frames {
+                    let w = 1.0 - (i as f32 / fade_frames as f32);
+                    let idx = (start_frame + i) * 2;
+                    out_stereo[idx] *= w;
+                    out_stereo[idx + 1] *= w;
+                }
+            }
             self.audio.feed_pcm_for_spectrum(&out_stereo[..taken]);
         }
     }
