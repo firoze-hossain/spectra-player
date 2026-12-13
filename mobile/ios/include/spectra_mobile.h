@@ -15,7 +15,20 @@ void spectra_mobile_destroy(MobilePlayerHandle* handle);
 
 /* Media & subtitles */
 void spectra_mobile_open_path(MobilePlayerHandle* handle, const char* path);
+void spectra_mobile_open_directory(MobilePlayerHandle* handle, const char* path);
+void spectra_mobile_open_multiple(MobilePlayerHandle* handle, const char** paths, int32_t count);
 int32_t spectra_mobile_load_subtitle(MobilePlayerHandle* handle, const char* path);
+int32_t spectra_mobile_save_playlist(MobilePlayerHandle* handle, const char* path);
+int32_t spectra_mobile_take_snapshot(MobilePlayerHandle* handle);
+void spectra_mobile_paste_text(MobilePlayerHandle* handle, const char* text);
+void spectra_mobile_show_osd(MobilePlayerHandle* handle, const char* msg);
+void spectra_mobile_next_track(MobilePlayerHandle* handle);
+void spectra_mobile_previous_track(MobilePlayerHandle* handle);
+int32_t spectra_mobile_is_fullscreen(MobilePlayerHandle* handle);
+int32_t spectra_mobile_is_modal_open(MobilePlayerHandle* handle);
+void spectra_mobile_handle_key(MobilePlayerHandle* handle, uint32_t key_sym);
+void spectra_mobile_modal_submit(MobilePlayerHandle* handle);
+void spectra_mobile_modal_backspace(MobilePlayerHandle* handle);
 
 /* Frame rendering & audio output */
 void spectra_mobile_render_frame(

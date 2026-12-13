@@ -40,12 +40,98 @@ impl MobilePlayerHandle {
         }
     }
 
+    pub fn open_multiple_paths(&self, paths: &[String]) {
+        if let Ok(mut view) = self.view.lock() {
+            view.engine.open_multiple_paths(paths);
+        }
+    }
+
+    pub fn open_directory(&self, dir: &str) {
+        if let Ok(mut view) = self.view.lock() {
+            view.engine.open_directory(dir);
+        }
+    }
+
     pub fn load_subtitle_file(&self, path: &str) -> bool {
         if let Ok(mut view) = self.view.lock() {
             view.engine.load_subtitle_file(path).is_ok()
         } else {
             false
         }
+    }
+
+    pub fn save_playlist_file(&self, path: &str) -> bool {
+        if let Ok(mut view) = self.view.lock() {
+            let m3u = view.engine.playlist.to_m3u8();
+            match std::fs::write(path, m3u) {
+                Ok(_) => {
+                    view.show_osd("Playlist saved (M3U8)");
+                    true
+                }
+                Err(e) => {
+                    view.show_osd(format!("Save failed: {e}"));
+                    false
+                }
+            }
+        } else {
+            false
+        }
+    }
+
+    pub fn playlist_m3u8(&self) -> String {
+        self.view
+            .lock()
+            .map(|v| v.engine.playlist.to_m3u8())
+            .unwrap_or_default()
+    }
+
+    pub fn take_snapshot(&self) -> bool {
+        if let Ok(mut view) = self.view.lock() {
+            match view.engine.take_snapshot() {
+                Ok(path) => {
+                    view.show_osd(format!("Snapshot saved: {path}"));
+                    true
+                }
+                Err(e) => {
+                    view.show_osd(format!("Snapshot failed: {e}"));
+                    false
+                }
+            }
+        } else {
+            false
+        }
+    }
+
+    pub fn paste_text(&self, text: &str) {
+        let trimmed = text.trim();
+        if trimmed.is_empty() {
+            return;
+        }
+        if let Ok(mut view) = self.view.lock() {
+            if view.active_modal != spectra_ui::components::input_modal::ActiveModal::None {
+                view.handle_text_input(trimmed);
+            } else {
+                view.engine.open_path(trimmed);
+                view.show_osd(format!("Opened from clipboard"));
+            }
+        }
+    }
+
+    pub fn show_osd(&self, msg: &str) {
+        if let Ok(mut view) = self.view.lock() {
+            view.show_osd(msg);
+        }
+    }
+
+    pub fn is_fullscreen(&self) -> bool {
+        self.view.lock().map(|v| v.is_fullscreen).unwrap_or(false)
+    }
+
+    pub fn is_modal_open(&self) -> bool {
+        self.view
+            .lock()
+            .map(|v| v.active_modal != spectra_ui::components::input_modal::ActiveModal::None)
+            .unwrap_or(false)
     }
 
     pub fn render_into(&self, delta_ms: u64, width: usize, height: usize, out_argb: &mut [u32]) {
@@ -449,6 +535,199 @@ pub unsafe extern "C" fn spectra_mobile_poll_command(handle: *mut MobilePlayerHa
         return 0;
     }
     (*handle).poll_command_code()
+}
+
+/// # Safety
+/// `handle` must be non-null and `path` must point to a valid null-terminated UTF-8 string.
+#[no_mangle]
+pub unsafe extern "C" fn spectra_mobile_open_directory(
+    handle: *mut MobilePlayerHandle,
+    path: *const c_char,
+) {
+    if handle.is_null() || path.is_null() {
+        return;
+    }
+    if let Ok(s) = CStr::from_ptr(path).to_str() {
+        (*handle).open_directory(s);
+    }
+}
+
+/// # Safety
+/// `handle` must be non-null; `paths` must point to `count` valid null-terminated UTF-8 C strings.
+#[no_mangle]
+pub unsafe extern "C" fn spectra_mobile_open_multiple(
+    handle: *mut MobilePlayerHandle,
+    paths: *const *const c_char,
+    count: c_int,
+) {
+    if handle.is_null() || paths.is_null() || count <= 0 {
+        return;
+    }
+    let slice = std::slice::from_raw_parts(paths, count as usize);
+    let mut collected = Vec::with_capacity(slice.len());
+    for &p in slice {
+        if !p.is_null() {
+            if let Ok(s) = CStr::from_ptr(p).to_str() {
+                collected.push(s.to_string());
+            }
+        }
+    }
+    if !collected.is_empty() {
+        (*handle).open_multiple_paths(&collected);
+    }
+}
+
+/// # Safety
+/// `handle` must be non-null and `path` must point to a valid null-terminated UTF-8 string.
+#[no_mangle]
+pub unsafe extern "C" fn spectra_mobile_save_playlist(
+    handle: *mut MobilePlayerHandle,
+    path: *const c_char,
+) -> c_int {
+    if handle.is_null() || path.is_null() {
+        return 0;
+    }
+    if let Ok(s) = CStr::from_ptr(path).to_str() {
+        if (*handle).save_playlist_file(s) {
+            1
+        } else {
+            0
+        }
+    } else {
+        0
+    }
+}
+
+/// # Safety
+/// `handle` must be a valid pointer returned by `spectra_mobile_create`.
+#[no_mangle]
+pub unsafe extern "C" fn spectra_mobile_take_snapshot(handle: *mut MobilePlayerHandle) -> c_int {
+    if handle.is_null() {
+        return 0;
+    }
+    if (*handle).take_snapshot() {
+        1
+    } else {
+        0
+    }
+}
+
+/// # Safety
+/// `handle` must be non-null and `text` must point to a valid null-terminated UTF-8 string.
+#[no_mangle]
+pub unsafe extern "C" fn spectra_mobile_paste_text(
+    handle: *mut MobilePlayerHandle,
+    text: *const c_char,
+) {
+    if handle.is_null() || text.is_null() {
+        return;
+    }
+    if let Ok(s) = CStr::from_ptr(text).to_str() {
+        (*handle).paste_text(s);
+    }
+}
+
+/// # Safety
+/// `handle` must be non-null and `msg` must point to a valid null-terminated UTF-8 string.
+#[no_mangle]
+pub unsafe extern "C" fn spectra_mobile_show_osd(
+    handle: *mut MobilePlayerHandle,
+    msg: *const c_char,
+) {
+    if handle.is_null() || msg.is_null() {
+        return;
+    }
+    if let Ok(s) = CStr::from_ptr(msg).to_str() {
+        (*handle).show_osd(s);
+    }
+}
+
+/// # Safety
+/// `handle` must be a valid pointer returned by `spectra_mobile_create`.
+#[no_mangle]
+pub unsafe extern "C" fn spectra_mobile_is_fullscreen(handle: *mut MobilePlayerHandle) -> c_int {
+    if handle.is_null() {
+        return 0;
+    }
+    if (*handle).is_fullscreen() {
+        1
+    } else {
+        0
+    }
+}
+
+/// # Safety
+/// `handle` must be a valid pointer returned by `spectra_mobile_create`.
+#[no_mangle]
+pub unsafe extern "C" fn spectra_mobile_is_modal_open(handle: *mut MobilePlayerHandle) -> c_int {
+    if handle.is_null() {
+        return 0;
+    }
+    if (*handle).is_modal_open() {
+        1
+    } else {
+        0
+    }
+}
+
+/// # Safety
+/// `handle` must be a valid pointer returned by `spectra_mobile_create`.
+#[no_mangle]
+pub unsafe extern "C" fn spectra_mobile_handle_key(handle: *mut MobilePlayerHandle, key_sym: u32) {
+    if handle.is_null() {
+        return;
+    }
+    if let Ok(mut view) = (*handle).view.lock() {
+        view.handle_key(key_sym);
+    }
+}
+
+/// # Safety
+/// `handle` must be a valid pointer returned by `spectra_mobile_create`.
+#[no_mangle]
+pub unsafe extern "C" fn spectra_mobile_modal_submit(handle: *mut MobilePlayerHandle) {
+    if handle.is_null() {
+        return;
+    }
+    if let Ok(mut view) = (*handle).view.lock() {
+        view.handle_modal_submit();
+    }
+}
+
+/// # Safety
+/// `handle` must be a valid pointer returned by `spectra_mobile_create`.
+#[no_mangle]
+pub unsafe extern "C" fn spectra_mobile_modal_backspace(handle: *mut MobilePlayerHandle) {
+    if handle.is_null() {
+        return;
+    }
+    if let Ok(mut view) = (*handle).view.lock() {
+        view.handle_modal_backspace();
+    }
+}
+
+/// # Safety
+/// `handle` must be a valid pointer returned by `spectra_mobile_create`.
+#[no_mangle]
+pub unsafe extern "C" fn spectra_mobile_next_track(handle: *mut MobilePlayerHandle) {
+    if handle.is_null() {
+        return;
+    }
+    if let Ok(mut view) = (*handle).view.lock() {
+        view.engine.next_track();
+    }
+}
+
+/// # Safety
+/// `handle` must be a valid pointer returned by `spectra_mobile_create`.
+#[no_mangle]
+pub unsafe extern "C" fn spectra_mobile_previous_track(handle: *mut MobilePlayerHandle) {
+    if handle.is_null() {
+        return;
+    }
+    if let Ok(mut view) = (*handle).view.lock() {
+        view.engine.previous_track();
+    }
 }
 
 /// Returns a newly allocated UTF-8 C string containing the crate version.

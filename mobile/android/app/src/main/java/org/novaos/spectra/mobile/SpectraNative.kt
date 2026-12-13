@@ -28,7 +28,17 @@ class SpectraNative {
     external fun createHandle(): Long
     external fun destroyHandle(handle: Long)
     external fun openPath(handle: Long, path: String)
+    external fun openMultiplePaths(handle: Long, paths: Array<String>)
+    external fun openDirectory(handle: Long, path: String)
     external fun loadSubtitle(handle: Long, path: String): Boolean
+    external fun savePlaylist(handle: Long, path: String): Boolean
+    external fun getPlaylistM3u8(handle: Long): String
+    external fun takeSnapshot(handle: Long): Boolean
+    external fun pasteText(handle: Long, text: String)
+    external fun showOsd(handle: Long, msg: String)
+    external fun isFullscreen(handle: Long): Boolean
+    external fun nextTrack(handle: Long)
+    external fun previousTrack(handle: Long)
     external fun play(handle: Long)
     external fun pause(handle: Long)
     external fun togglePlay(handle: Long)

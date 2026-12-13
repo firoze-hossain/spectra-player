@@ -48,13 +48,18 @@ struct ContentView: View {
             }
         }
         .ignoresSafeArea()
+        .statusBarHidden(engine.isFullscreen)
         .fileImporter(
             isPresented: $engine.showFilePicker,
             allowedContentTypes: [.movie, .audio, .mpeg4Movie, .mp3],
-            allowsMultipleSelection: false
+            allowsMultipleSelection: engine.allowMultipleFiles
         ) { result in
-            if case .success(let urls) = result, let url = urls.first {
-                engine.openSecurityScopedURL(url)
+            if case .success(let urls) = result {
+                if urls.count > 1 {
+                    engine.openMultipleURLs(urls)
+                } else if let url = urls.first {
+                    engine.openSecurityScopedURL(url)
+                }
             }
         }
         .fileImporter(

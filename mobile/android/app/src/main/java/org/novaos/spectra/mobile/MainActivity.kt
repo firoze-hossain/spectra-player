@@ -1,5 +1,7 @@
 package org.novaos.spectra.mobile
 
+import android.content.ClipboardManager
+import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Canvas
@@ -17,6 +19,9 @@ import android.view.SurfaceView
 import android.view.WindowManager
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import java.io.File
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.concurrent.thread
@@ -51,11 +56,34 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
             native.openPath(handle, cachedPath)
         }
 
+    private val openMultipleLauncher =
+        registerForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris: List<Uri> ->
+            if (uris.isEmpty()) return@registerForActivityResult
+            val paths = uris.mapNotNull { copyUriToCache(it) }
+            if (paths.isNotEmpty()) {
+                native.openMultiplePaths(handle, paths.toTypedArray())
+            }
+        }
+
     private val openSubtitleLauncher =
         registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
             uri ?: return@registerForActivityResult
             val cachedPath = copyUriToCache(uri) ?: return@registerForActivityResult
             native.loadSubtitle(handle, cachedPath)
+        }
+
+    private val savePlaylistLauncher =
+        registerForActivityResult(ActivityResultContracts.CreateDocument("audio/x-mpegurl")) { uri: Uri? ->
+            uri ?: return@registerForActivityResult
+            val m3u = native.getPlaylistM3u8(handle)
+            try {
+                contentResolver.openOutputStream(uri)?.use { out ->
+                    out.write(m3u.toByteArray(Charsets.UTF_8))
+                }
+                native.showOsd(handle, "Playlist saved (M3U8)")
+            } catch (_: Throwable) {
+                native.showOsd(handle, "Failed to save playlist")
+            }
         }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -144,11 +172,40 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
             if (cmd == SpectraNative.CMD_NONE) break
             runOnUiThread {
                 when (cmd) {
-                    SpectraNative.CMD_OPEN_FILE, SpectraNative.CMD_OPEN_MULTIPLE -> {
+                    SpectraNative.CMD_OPEN_FILE -> {
                         openMediaLauncher.launch(arrayOf("video/*", "audio/*"))
+                    }
+                    SpectraNative.CMD_OPEN_MULTIPLE -> {
+                        openMultipleLauncher.launch(arrayOf("video/*", "audio/*"))
                     }
                     SpectraNative.CMD_OPEN_SUBTITLE -> {
                         openSubtitleLauncher.launch(arrayOf("*/*"))
+                    }
+                    SpectraNative.CMD_SAVE_PLAYLIST -> {
+                        savePlaylistLauncher.launch("spectra_playlist.m3u8")
+                    }
+                    SpectraNative.CMD_PASTE_CLIPBOARD -> {
+                        val cm = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                        val text = cm?.primaryClip?.getItemAt(0)?.coerceToText(this)?.toString()
+                        if (!text.isNullOrBlank()) {
+                            native.pasteText(handle, text)
+                        }
+                    }
+                    SpectraNative.CMD_TAKE_SNAPSHOT -> {
+                        native.takeSnapshot(handle)
+                    }
+                    SpectraNative.CMD_TOGGLE_FULLSCREEN -> {
+                        val controller = WindowCompat.getInsetsController(window, window.decorView)
+                        if (native.isFullscreen(handle)) {
+                            controller.systemBarsBehavior =
+                                WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                            controller.hide(WindowInsetsCompat.Type.systemBars())
+                        } else {
+                            controller.show(WindowInsetsCompat.Type.systemBars())
+                        }
+                    }
+                    SpectraNative.CMD_CHECK_UPDATES -> {
+                        native.showOsd(handle, "Check GitHub Releases for new Android APKs")
                     }
                     SpectraNative.CMD_QUIT_APP -> finish()
                 }

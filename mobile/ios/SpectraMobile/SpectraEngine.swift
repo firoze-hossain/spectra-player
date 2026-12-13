@@ -2,13 +2,16 @@ import AVFoundation
 import CoreGraphics
 import Foundation
 import SpectraMobileFFI
+import UIKit
 
 /// Swift wrapper around the Rust `spectra-mobile` C ABI handle, driving both
 /// RGBA frame rendering (`CGImage`) and pull-based stereo PCM audio (`AVAudioEngine`).
 final class SpectraEngine: ObservableObject {
     @Published var currentFrame: CGImage?
     @Published var showFilePicker: Bool = false
+    @Published var allowMultipleFiles: Bool = false
     @Published var showSubtitlePicker: Bool = false
+    @Published var isFullscreen: Bool = false
 
     private var handle: OpaquePointer?
     private let audioEngine = AVAudioEngine()
@@ -121,16 +124,57 @@ final class SpectraEngine: ObservableObject {
         spectra_mobile_pause(handle)
     }
 
+    func openMultipleURLs(_ urls: [URL]) {
+        guard let handle = handle, !urls.isEmpty else { return }
+        var accessed = [URL]()
+        for url in urls where url.startAccessingSecurityScopedResource() {
+            accessed.append(url)
+        }
+        defer {
+            for url in accessed {
+                url.stopAccessingSecurityScopedResource()
+            }
+        }
+        let paths = urls.map { $0.path }
+        let cStrings = paths.map { strdup($0) }
+        defer { cStrings.forEach { free($0) } }
+        var ptrs = cStrings.map { UnsafePointer($0) }
+        spectra_mobile_open_multiple(handle, &ptrs, Int32(ptrs.count))
+    }
+
+    func showOsd(_ message: String) {
+        guard let handle = handle else { return }
+        message.withCString { cMsg in
+            spectra_mobile_show_osd(handle, cMsg)
+        }
+    }
+
     private func drainCommands() {
         guard let handle = handle else { return }
         while true {
             let cmd = spectra_mobile_poll_command(handle)
             if cmd == 0 { break }
             switch cmd {
-            case 1, 2:
+            case 1: // OpenFileDialog
+                allowMultipleFiles = false
                 showFilePicker = true
-            case 4:
+            case 2: // OpenMultipleDialog
+                allowMultipleFiles = true
+                showFilePicker = true
+            case 4: // OpenSubtitleDialog
                 showSubtitlePicker = true
+            case 6: // PasteFromClipboard
+                if let text = UIPasteboard.general.string {
+                    text.withCString { cText in
+                        spectra_mobile_paste_text(handle, cText)
+                    }
+                }
+            case 7: // TakeSnapshot
+                _ = spectra_mobile_take_snapshot(handle)
+            case 8: // ToggleOsFullscreen
+                isFullscreen = spectra_mobile_is_fullscreen(handle) != 0
+            case 9: // CheckForUpdates
+                showOsd("iOS updates are delivered via TestFlight / Xcode")
             default:
                 break
             }

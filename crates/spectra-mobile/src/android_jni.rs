@@ -349,6 +349,191 @@ pub extern "system" fn Java_org_novaos_spectra_mobile_SpectraNative_getState(
 }
 
 #[no_mangle]
+pub extern "system" fn Java_org_novaos_spectra_mobile_SpectraNative_openDirectory(
+    mut env: JNIEnv,
+    _class: JClass,
+    handle: jlong,
+    path: JString,
+) {
+    if handle == 0 {
+        return;
+    }
+    let Ok(rust_path) = env.get_string(&path) else {
+        return;
+    };
+    let s: String = rust_path.into();
+    unsafe {
+        (*(handle as *mut MobilePlayerHandle)).open_directory(&s);
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_org_novaos_spectra_mobile_SpectraNative_savePlaylist(
+    mut env: JNIEnv,
+    _class: JClass,
+    handle: jlong,
+    path: JString,
+) -> jboolean {
+    if handle == 0 {
+        return JNI_FALSE;
+    }
+    let Ok(rust_path) = env.get_string(&path) else {
+        return JNI_FALSE;
+    };
+    let s: String = rust_path.into();
+    let ok = unsafe { (*(handle as *mut MobilePlayerHandle)).save_playlist_file(&s) };
+    if ok {
+        JNI_TRUE
+    } else {
+        JNI_FALSE
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_org_novaos_spectra_mobile_SpectraNative_getPlaylistM3u8(
+    env: JNIEnv,
+    _class: JClass,
+    handle: jlong,
+) -> jni::sys::jstring {
+    if handle == 0 {
+        return std::ptr::null_mut();
+    }
+    let m3u = unsafe { (*(handle as *mut MobilePlayerHandle)).playlist_m3u8() };
+    env.new_string(m3u)
+        .map(|s| s.into_raw())
+        .unwrap_or(std::ptr::null_mut())
+}
+
+#[no_mangle]
+pub extern "system" fn Java_org_novaos_spectra_mobile_SpectraNative_takeSnapshot(
+    _env: JNIEnv,
+    _class: JClass,
+    handle: jlong,
+) -> jboolean {
+    if handle == 0 {
+        return JNI_FALSE;
+    }
+    if unsafe { (*(handle as *mut MobilePlayerHandle)).take_snapshot() } {
+        JNI_TRUE
+    } else {
+        JNI_FALSE
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_org_novaos_spectra_mobile_SpectraNative_pasteText(
+    mut env: JNIEnv,
+    _class: JClass,
+    handle: jlong,
+    text: JString,
+) {
+    if handle == 0 {
+        return;
+    }
+    let Ok(rust_text) = env.get_string(&text) else {
+        return;
+    };
+    let s: String = rust_text.into();
+    unsafe {
+        (*(handle as *mut MobilePlayerHandle)).paste_text(&s);
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_org_novaos_spectra_mobile_SpectraNative_showOsd(
+    mut env: JNIEnv,
+    _class: JClass,
+    handle: jlong,
+    msg: JString,
+) {
+    if handle == 0 {
+        return;
+    }
+    let Ok(rust_msg) = env.get_string(&msg) else {
+        return;
+    };
+    let s: String = rust_msg.into();
+    unsafe {
+        (*(handle as *mut MobilePlayerHandle)).show_osd(&s);
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_org_novaos_spectra_mobile_SpectraNative_isFullscreen(
+    _env: JNIEnv,
+    _class: JClass,
+    handle: jlong,
+) -> jboolean {
+    if handle == 0 {
+        return JNI_FALSE;
+    }
+    if unsafe { (*(handle as *mut MobilePlayerHandle)).is_fullscreen() } {
+        JNI_TRUE
+    } else {
+        JNI_FALSE
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_org_novaos_spectra_mobile_SpectraNative_nextTrack(
+    _env: JNIEnv,
+    _class: JClass,
+    handle: jlong,
+) {
+    if handle != 0 {
+        unsafe {
+            if let Ok(mut view) = (*(handle as *mut MobilePlayerHandle)).view.lock() {
+                view.engine.next_track();
+            }
+        }
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_org_novaos_spectra_mobile_SpectraNative_previousTrack(
+    _env: JNIEnv,
+    _class: JClass,
+    handle: jlong,
+) {
+    if handle != 0 {
+        unsafe {
+            if let Ok(mut view) = (*(handle as *mut MobilePlayerHandle)).view.lock() {
+                view.engine.previous_track();
+            }
+        }
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_org_novaos_spectra_mobile_SpectraNative_openMultiplePaths(
+    mut env: JNIEnv,
+    _class: JClass,
+    handle: jlong,
+    paths: jni::objects::JObjectArray,
+) {
+    if handle == 0 {
+        return;
+    }
+    let Ok(len) = env.get_array_length(&paths) else {
+        return;
+    };
+    let mut collected = Vec::with_capacity(len.max(0) as usize);
+    for i in 0..len {
+        if let Ok(obj) = env.get_object_array_element(&paths, i) {
+            let jstr = JString::from(obj);
+            if let Ok(s) = env.get_string(&jstr) {
+                collected.push(s.into());
+            }
+        }
+    }
+    if !collected.is_empty() {
+        unsafe {
+            (*(handle as *mut MobilePlayerHandle)).open_multiple_paths(&collected);
+        }
+    }
+}
+
+#[no_mangle]
 pub extern "system" fn Java_org_novaos_spectra_mobile_SpectraNative_getVersion(
     env: JNIEnv,
     _class: JClass,
