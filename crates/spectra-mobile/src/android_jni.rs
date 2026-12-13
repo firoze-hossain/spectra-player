@@ -521,8 +521,9 @@ pub extern "system" fn Java_org_novaos_spectra_mobile_SpectraNative_openMultiple
     for i in 0..len {
         if let Ok(obj) = env.get_object_array_element(&paths, i) {
             let jstr = JString::from(obj);
-            if let Ok(s) = env.get_string(&jstr) {
-                collected.push(s.into());
+            let rust_str: Option<String> = env.get_string(&jstr).ok().map(Into::into);
+            if let Some(s) = rust_str {
+                collected.push(s);
             }
         }
     }
