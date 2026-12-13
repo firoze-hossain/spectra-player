@@ -556,6 +556,56 @@ pub extern "system" fn Java_org_novaos_spectra_mobile_SpectraNative_setExternalV
 }
 
 #[no_mangle]
+pub extern "system" fn Java_org_novaos_spectra_mobile_SpectraNative_setDurationMs(
+    _env: JNIEnv,
+    _class: JClass,
+    handle: jlong,
+    duration_ms: jlong,
+) {
+    if handle != 0 && duration_ms > 0 {
+        unsafe {
+            if let Ok(mut view) = (*(handle as *mut MobilePlayerHandle)).view.lock() {
+                view.engine.metadata.duration_ms = duration_ms as u64;
+            }
+        }
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_org_novaos_spectra_mobile_SpectraNative_getVolume(
+    _env: JNIEnv,
+    _class: JClass,
+    handle: jlong,
+) -> jfloat {
+    if handle == 0 {
+        return 1.0;
+    }
+    unsafe {
+        (*(handle as *mut MobilePlayerHandle))
+            .view
+            .lock()
+            .map(|v| v.engine.audio.volume)
+            .unwrap_or(1.0)
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_org_novaos_spectra_mobile_SpectraNative_seekRelative(
+    _env: JNIEnv,
+    _class: JClass,
+    handle: jlong,
+    delta_ms: jlong,
+) {
+    if handle != 0 {
+        unsafe {
+            if let Ok(mut view) = (*(handle as *mut MobilePlayerHandle)).view.lock() {
+                view.engine.seek_relative(delta_ms);
+            }
+        }
+    }
+}
+
+#[no_mangle]
 pub extern "system" fn Java_org_novaos_spectra_mobile_SpectraNative_getVersion(
     env: JNIEnv,
     _class: JClass,

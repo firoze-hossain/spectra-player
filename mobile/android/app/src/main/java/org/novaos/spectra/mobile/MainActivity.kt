@@ -31,6 +31,7 @@ import androidx.core.view.WindowInsetsControllerCompat
 import java.io.File
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.concurrent.thread
+import kotlin.math.abs
 
 /**
  * Minimal Android host activity wrapping `spectra-mobile` via a SurfaceView render loop,
@@ -62,6 +63,24 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
 
     @Volatile
     private var renderHeight: Int = 360
+
+    // VLC-style touch gesture state (volume swipe on right, horizontal seek swipe, double-tap ±10s)
+    private var downX = 0f
+    private var downY = 0f
+    private var downTimeMs = 0L
+    private var gestureMode = GESTURE_NONE
+    private var gestureStartVol = 1.0f
+    private var gestureStartPosMs = 0L
+    private var lastSeekTargetMs = -1L
+    private var lastTapTimeMs = 0L
+    private var lastTapX = 0f
+    private var inVideoCanvas = false
+
+    companion object {
+        private const val GESTURE_NONE = 0
+        private const val GESTURE_VOLUME = 1
+        private const val GESTURE_SEEK = 2
+    }
 
     /**
      * Computes a DPI-aware, aspect-locked logical render resolution so UI controls,
@@ -130,6 +149,11 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
         videoPlayer = AndroidVideoPlayer(
             getPositionMs = { if (handle != 0L) native.getPositionMs(handle) else 0L },
             getState = { if (handle != 0L) native.getState(handle) else 0 },
+            onDurationDetected = { durMs ->
+                if (handle != 0L && durMs > 0L) {
+                    native.setDurationMs(handle, durMs)
+                }
+            },
             onVideoActiveChanged = { active ->
                 if (handle != 0L) {
                     native.setExternalVideoSurface(handle, active)
@@ -232,23 +256,127 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
         stopRenderLoop()
     }
 
+    private fun formatTimeMs(ms: Long): String {
+        val total = (ms / 1000L).coerceAtLeast(0L)
+        val s = total % 60
+        val m = (total / 60) % 60
+        val h = total / 3600
+        return if (h > 0) String.format("%02d:%02d:%02d", h, m, s)
+        else String.format("%02d:%02d", m, s)
+    }
+
     private fun handleTouch(event: MotionEvent): Boolean {
         if (handle == 0L || surfaceWidth <= 0 || surfaceHeight <= 0) return false
         val rw = renderWidth.coerceAtLeast(1)
         val rh = renderHeight.coerceAtLeast(1)
-        val x = ((event.x * rw) / surfaceWidth).toInt().coerceIn(0, rw - 1)
-        val y = ((event.y * rh) / surfaceHeight).toInt().coerceIn(0, rh - 1)
+        val lx = ((event.x * rw) / surfaceWidth).toInt().coerceIn(0, rw - 1)
+        val ly = ((event.y * rh) / surfaceHeight).toInt().coerceIn(0, rh - 1)
+        val now = SystemClock.elapsedRealtime()
+        val isMediaPlaying = native.getState(handle) != 0
+
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
-                native.onTouchDown(handle, x, y, rw, rh)
-                drainCommands()
+                downX = event.x
+                downY = event.y
+                downTimeMs = now
+                gestureMode = GESTURE_NONE
+                lastSeekTargetMs = -1L
+                // Reserve top bar (0..68) and bottom bar (rh-84..rh) for normal button/seekbar taps.
+                inVideoCanvas = isMediaPlaying && ly in 69 until (rh - 84)
+                gestureStartVol = native.getVolume(handle)
+                gestureStartPosMs = native.getPositionMs(handle)
+                if (!inVideoCanvas) {
+                    native.onTouchDown(handle, lx, ly, rw, rh)
+                    drainCommands()
+                }
             }
             MotionEvent.ACTION_MOVE -> {
-                native.onTouchMove(handle, x, y, true, rw, rh)
+                if (inVideoCanvas) {
+                    val dx = event.x - downX
+                    val dy = event.y - downY
+                    val threshold = 18f * resources.displayMetrics.density
+                    if (gestureMode == GESTURE_NONE && (abs(dx) > threshold || abs(dy) > threshold)) {
+                        gestureMode = if (abs(dy) > abs(dx) && downX > surfaceWidth * 0.5f) {
+                            GESTURE_VOLUME
+                        } else if (abs(dx) > abs(dy)) {
+                            GESTURE_SEEK
+                        } else {
+                            GESTURE_NONE
+                        }
+                    }
+                    when (gestureMode) {
+                        GESTURE_VOLUME -> {
+                            // Drag UP increases volume (0..200%), drag DOWN decreases volume.
+                            val delta = -(dy / (surfaceHeight * 0.65f)) * 2.0f
+                            val newVol = (gestureStartVol + delta).coerceIn(0.0f, 2.0f)
+                            native.setVolume(handle, newVol)
+                            native.showOsd(handle, "Volume: ${(newVol * 100).toInt()}%")
+                        }
+                        GESTURE_SEEK -> {
+                            val dur = native.getDurationMs(handle)
+                            val deltaMs = ((dx / surfaceWidth) * 90_000f).toLong()
+                            val target = (gestureStartPosMs + deltaMs).let {
+                                if (dur > 0L) it.coerceIn(0L, dur) else it.coerceAtLeast(0L)
+                            }
+                            lastSeekTargetMs = target
+                            val label = if (dur > 0L) {
+                                "Seek: ${formatTimeMs(target)} / ${formatTimeMs(dur)}"
+                            } else {
+                                "Seek: ${formatTimeMs(target)}"
+                            }
+                            native.showOsd(handle, label)
+                        }
+                    }
+                } else {
+                    native.onTouchMove(handle, lx, ly, true, rw, rh)
+                }
             }
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                native.onTouchUp(handle)
-                drainCommands()
+                if (inVideoCanvas) {
+                    when (gestureMode) {
+                        GESTURE_SEEK -> {
+                            if (lastSeekTargetMs >= 0L) {
+                                native.seek(handle, lastSeekTargetMs)
+                                videoPlayer.seekTo(lastSeekTargetMs)
+                            }
+                        }
+                        GESTURE_NONE -> {
+                            // Detect VLC-style double-tap left/right to skip ±10s; single tap passes to UI.
+                            val tapWindow = 300L
+                            val isDoubleTap = (now - lastTapTimeMs) < tapWindow &&
+                                abs(event.x - lastTapX) < surfaceWidth * 0.25f
+                            if (isDoubleTap) {
+                                val deltaMs = if (event.x < surfaceWidth * 0.5f) -10_000L else 10_000L
+                                native.seekRelative(handle, deltaMs)
+                                val newPos = native.getPositionMs(handle)
+                                videoPlayer.seekTo(newPos)
+                                native.showOsd(
+                                    handle,
+                                    if (deltaMs < 0) "<< -10s (${formatTimeMs(newPos)})"
+                                    else ">> +10s (${formatTimeMs(newPos)})"
+                                )
+                                lastTapTimeMs = 0L
+                            } else {
+                                lastTapTimeMs = now
+                                lastTapX = event.x
+                                native.onTouchDown(handle, lx, ly, rw, rh)
+                                native.onTouchUp(handle)
+                                drainCommands()
+                            }
+                        }
+                    }
+                } else {
+                    // Sync hardware MediaCodec decoder immediately after dragging/clicking the seekbar.
+                    val beforePos = gestureStartPosMs
+                    native.onTouchUp(handle)
+                    val afterPos = native.getPositionMs(handle)
+                    if (abs(afterPos - beforePos) > 600L) {
+                        videoPlayer.seekTo(afterPos)
+                    }
+                    drainCommands()
+                }
+                gestureMode = GESTURE_NONE
+                inVideoCanvas = false
             }
         }
         return true
