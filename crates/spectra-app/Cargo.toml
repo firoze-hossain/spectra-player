@@ -44,6 +44,8 @@ section = "video"
 priority = "optional"
 assets = [
     ["target/release/spectra", "usr/bin/spectra", "755"],
+    ["../../vendor/ffmpeg/ffmpeg", "usr/lib/spectra/ffmpeg", "755"],
+    ["../../vendor/ffmpeg/ffprobe", "usr/lib/spectra/ffprobe", "755"],
     ["../../packaging/linux/spectra-player.desktop", "usr/share/applications/spectra-player.desktop", "644"],
     ["../../packaging/icons/spectra.svg", "usr/share/icons/hicolor/scalable/apps/spectra-player.svg", "644"],
 ]
@@ -52,6 +54,8 @@ assets = [
 name = "spectra-player"
 assets = [
     { source = "../../target/release/spectra", dest = "/usr/bin/spectra", mode = "755" },
+    { source = "../../vendor/ffmpeg/ffmpeg", dest = "/usr/lib/spectra/ffmpeg", mode = "755" },
+    { source = "../../vendor/ffmpeg/ffprobe", dest = "/usr/lib/spectra/ffprobe", mode = "755" },
     { source = "../../packaging/linux/spectra-player.desktop", dest = "/usr/share/applications/spectra-player.desktop", mode = "644" },
     { source = "../../packaging/icons/spectra.svg", dest = "/usr/share/icons/hicolor/scalable/apps/spectra-player.svg", mode = "644" },
 ]

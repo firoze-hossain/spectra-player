@@ -1,6 +1,7 @@
 # Rust & packaging outputs
 /target
 /dist
+/vendor
 *.o
 *.elf
 *.so

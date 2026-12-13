@@ -63,6 +63,23 @@ fn exe_name(base: &str) -> String {
     }
 }
 
+fn bundled_bin_path(base: &str) -> Option<PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    let dir = exe.parent()?;
+    let bin = exe_name(base);
+    let candidates = [
+        dir.join(&bin),
+        dir.join("../Resources/bin").join(&bin),
+        dir.join("../lib/spectra").join(&bin),
+    ];
+    for path in candidates {
+        if path.is_file() {
+            return Some(path);
+        }
+    }
+    None
+}
+
 pub fn find_ffmpeg_bin() -> Option<PathBuf> {
     #[cfg(any(target_os = "android", target_os = "ios"))]
     {
@@ -70,6 +87,9 @@ pub fn find_ffmpeg_bin() -> Option<PathBuf> {
     }
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     {
+        if let Some(bundled) = bundled_bin_path("ffmpeg") {
+            return Some(bundled);
+        }
         let custom = spectra_bin_dir().join(exe_name("ffmpeg"));
         if custom.is_file() {
             return Some(custom);
@@ -103,30 +123,40 @@ pub fn find_ffmpeg_bin() -> Option<PathBuf> {
 }
 
 pub fn find_ffprobe_bin() -> Option<PathBuf> {
-    let custom = spectra_bin_dir().join(exe_name("ffprobe"));
-    if custom.is_file() {
-        return Some(custom);
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    {
+        return None;
     }
-    if let Ok(sidecar) = ffmpeg_sidecar::ffprobe::ffprobe_sidecar_path() {
-        if sidecar.is_file() {
-            return Some(sidecar);
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    {
+        if let Some(bundled) = bundled_bin_path("ffprobe") {
+            return Some(bundled);
         }
-    }
-    if ffmpeg_sidecar::ffprobe::ffprobe_is_installed() {
-        return Some(PathBuf::from("ffprobe"));
-    }
-    for candidate in [
-        "/opt/homebrew/bin/ffprobe",
-        "/usr/local/bin/ffprobe",
-        "/usr/bin/ffprobe",
-        "C:\\ffmpeg\\bin\\ffprobe.exe",
-    ] {
-        let p = Path::new(candidate);
-        if p.is_file() {
-            return Some(p.to_path_buf());
+        let custom = spectra_bin_dir().join(exe_name("ffprobe"));
+        if custom.is_file() {
+            return Some(custom);
         }
+        if let Ok(sidecar) = ffmpeg_sidecar::ffprobe::ffprobe_sidecar_path() {
+            if sidecar.is_file() {
+                return Some(sidecar);
+            }
+        }
+        if ffmpeg_sidecar::ffprobe::ffprobe_is_installed() {
+            return Some(PathBuf::from("ffprobe"));
+        }
+        for candidate in [
+            "/opt/homebrew/bin/ffprobe",
+            "/usr/local/bin/ffprobe",
+            "/usr/bin/ffprobe",
+            "C:\\ffmpeg\\bin\\ffprobe.exe",
+        ] {
+            let p = Path::new(candidate);
+            if p.is_file() {
+                return Some(p.to_path_buf());
+            }
+        }
+        None
     }
-    None
 }
 
 /// Downloads universal FFmpeg binaries into `spectra_bin_dir()` in the background.

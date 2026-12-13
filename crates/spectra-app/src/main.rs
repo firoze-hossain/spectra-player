@@ -222,9 +222,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     print_banner();
-    if spectra_core::codec::media_backend::find_ffmpeg_bin().is_none() {
-        view.engine.ensure_universal_codecs();
-    }
     run_desktop_app(view)
 }
 

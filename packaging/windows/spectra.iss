@@ -29,6 +29,10 @@ Name: "addpath"; Description: "Add Spectra CLI to User PATH"; GroupDescription: 
 [Files]
 Source: "target\release\spectra.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "README.md"; DestDir: "{app}"; Flags: ignoreversion
+#ifdef BundleFFmpeg
+Source: "vendor\ffmpeg\ffmpeg.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "vendor\ffmpeg\ffprobe.exe"; DestDir: "{app}"; Flags: ignoreversion
+#endif
 
 [Icons]
 Name: "{group}\Spectra Media Studio"; Filename: "{app}\spectra.exe"

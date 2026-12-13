@@ -16,6 +16,16 @@ rm -rf "$STAGE"
 mkdir -p "$STAGE/share/applications" "$STAGE/share/icons/hicolor/scalable/apps"
 cp target/release/spectra "$STAGE/spectra"
 chmod +x "$STAGE/spectra"
+if [ -f "vendor/ffmpeg/ffmpeg" ]; then
+    echo "==> Bundling self-contained ffmpeg into Linux package..."
+    cp "vendor/ffmpeg/ffmpeg" "$STAGE/ffmpeg"
+    chmod +x "$STAGE/ffmpeg"
+fi
+if [ -f "vendor/ffmpeg/ffprobe" ]; then
+    echo "==> Bundling self-contained ffprobe into Linux package..."
+    cp "vendor/ffmpeg/ffprobe" "$STAGE/ffprobe"
+    chmod +x "$STAGE/ffprobe"
+fi
 cp README.md "$STAGE/README.md"
 cp packaging/linux/spectra-player.desktop "$STAGE/share/applications/"
 cp packaging/icons/spectra.svg "$STAGE/share/icons/hicolor/scalable/apps/spectra-player.svg"

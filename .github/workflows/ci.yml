@@ -56,6 +56,12 @@ jobs:
           if [[ ! "$TAG" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then TAG="0.1.0"; fi
           echo "version=$TAG" >> "$GITHUB_OUTPUT"
           sed -i -E 's/^version = "[^"]+"/version = "'"${TAG}"'"/' Cargo.toml
+      - name: Fetch self-contained FFmpeg & FFprobe (Linux x86_64)
+        run: |
+          mkdir -p vendor/ffmpeg
+          curl -fsSL "https://github.com/eugeneware/ffmpeg-static/releases/download/b6.0/ffmpeg-linux-x64" -o vendor/ffmpeg/ffmpeg
+          curl -fsSL "https://github.com/eugeneware/ffmpeg-static/releases/download/b6.0/ffprobe-linux-x64" -o vendor/ffmpeg/ffprobe
+          chmod +x vendor/ffmpeg/ffmpeg vendor/ffmpeg/ffprobe
       - name: Build .deb, .rpm, and portable .tar.gz
         run: bash scripts/package-linux.sh "${{ steps.ver.outputs.version }}" "x86_64"
       - uses: actions/upload-artifact@v4
@@ -89,6 +95,14 @@ jobs:
           if [[ ! "$TAG" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then TAG="0.1.0"; fi
           echo "version=$TAG" >> "$GITHUB_OUTPUT"
           sed -i '' -E 's/^version = "[^"]+"/version = "'"${TAG}"'"/' Cargo.toml
+      - name: Fetch self-contained FFmpeg & FFprobe (macOS ${{ matrix.arch_label }})
+        run: |
+          mkdir -p vendor/ffmpeg
+          FF_ARCH="x64"
+          if [ "${{ matrix.arch_label }}" = "arm64" ]; then FF_ARCH="arm64"; fi
+          curl -fsSL "https://github.com/eugeneware/ffmpeg-static/releases/download/b6.0/ffmpeg-darwin-${FF_ARCH}" -o vendor/ffmpeg/ffmpeg
+          curl -fsSL "https://github.com/eugeneware/ffmpeg-static/releases/download/b6.0/ffprobe-darwin-${FF_ARCH}" -o vendor/ffmpeg/ffprobe
+          chmod +x vendor/ffmpeg/ffmpeg vendor/ffmpeg/ffprobe
       - name: Build .dmg, .pkg, and portable .tar.gz (ad-hoc signed)
         run: bash scripts/package-macos.sh "${{ steps.ver.outputs.version }}" "${{ matrix.target }}" "${{ matrix.arch_label }}"
       - uses: actions/upload-artifact@v4
@@ -119,6 +133,12 @@ jobs:
           if ($tag -notmatch '^\d+\.\d+\.\d+$') { $tag = '0.1.0' }
           "version=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
           (Get-Content Cargo.toml) -replace '^version = "[^"]+"', "version = `"$tag`"" | Set-Content Cargo.toml
+      - name: Fetch self-contained FFmpeg & FFprobe (Windows x86_64)
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path vendor/ffmpeg | Out-Null
+          Invoke-WebRequest -Uri "https://github.com/eugeneware/ffmpeg-static/releases/download/b6.0/ffmpeg-win32-x64" -OutFile "vendor/ffmpeg/ffmpeg.exe"
+          Invoke-WebRequest -Uri "https://github.com/eugeneware/ffmpeg-static/releases/download/b6.0/ffprobe-win32-x64" -OutFile "vendor/ffmpeg/ffprobe.exe"
       - name: Build .exe setup, .msi installer, and portable .zip
         shell: pwsh
         run: pwsh -File scripts/package-windows.ps1 -Version "${{ steps.ver.outputs.version }}"

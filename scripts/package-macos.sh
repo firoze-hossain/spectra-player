@@ -18,6 +18,18 @@ mkdir -p "$APP_DIR/Contents/MacOS" "$APP_DIR/Contents/Resources"
 
 cp "$BIN_PATH" "$APP_DIR/Contents/MacOS/spectra"
 chmod +x "$APP_DIR/Contents/MacOS/spectra"
+if [ -f "vendor/ffmpeg/ffmpeg" ]; then
+    echo "==> Bundling self-contained ffmpeg into Spectra.app..."
+    cp "vendor/ffmpeg/ffmpeg" "$APP_DIR/Contents/MacOS/ffmpeg"
+    chmod +x "$APP_DIR/Contents/MacOS/ffmpeg"
+    codesign --force --sign - "$APP_DIR/Contents/MacOS/ffmpeg" || true
+fi
+if [ -f "vendor/ffmpeg/ffprobe" ]; then
+    echo "==> Bundling self-contained ffprobe into Spectra.app..."
+    cp "vendor/ffmpeg/ffprobe" "$APP_DIR/Contents/MacOS/ffprobe"
+    chmod +x "$APP_DIR/Contents/MacOS/ffprobe"
+    codesign --force --sign - "$APP_DIR/Contents/MacOS/ffprobe" || true
+fi
 sed "s/__VERSION__/${VERSION}/g" packaging/macos/Info.plist > "$APP_DIR/Contents/Info.plist"
 
 # Generate crisp macOS .icns icon from SVG via sips + iconutil
