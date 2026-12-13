@@ -1,0 +1,19 @@
+[package]
+name = "spectra-mobile"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Mobile FFI bridge crate (C ABI + Android JNI) wrapping spectra-core and spectra-ui for Android and iOS."
+
+[lib]
+name = "spectra_mobile"
+crate-type = ["cdylib", "staticlib", "rlib"]
+
+[dependencies]
+spectra-core = { path = "../spectra-core", default-features = false, features = ["std"] }
+spectra-ui = { path = "../spectra-ui", default-features = false, features = ["std"] }
+
+[target.'cfg(target_os = "android")'.dependencies]
+jni = "0.21"

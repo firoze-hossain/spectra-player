@@ -1,5 +1,46 @@
+# Rust & packaging outputs
 /target
+/dist
 *.o
 *.elf
+*.so
+*.a
+*.dylib
+*.dll
+
+# NovaOS build artifacts
 novaos/*.o
 novaos/*.elf
+
+# Android build artifacts & local config
+mobile/android/.gradle/
+mobile/android/build/
+mobile/android/app/build/
+mobile/android/app/src/main/jniLibs/
+mobile/android/local.properties
+mobile/android/.idea/
+mobile/android/*.iml
+*.apk
+*.aab
+*.jks
+*.keystore
+
+# iOS / Xcode build artifacts
+mobile/ios/SpectraMobile.xcframework/
+mobile/ios/DerivedData/
+mobile/ios/build/
+mobile/ios/Pods/
+*.ipa
+*.xcarchive
+*.dSYM
+*.dSYM.zip
+xcuserdata/
+*.xcuserstate
+
+# OS / editor / AI config noise
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+.ai/mcp/
+*.iml

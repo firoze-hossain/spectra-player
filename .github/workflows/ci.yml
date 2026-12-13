@@ -145,9 +145,91 @@ jobs:
           name: spectra-novaos-bundle
           path: dist/*
 
+  package-android:
+    name: Package Android (arm64-v8a / x86_64 APK & .so)
+    needs: test-workspace
+    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android,x86_64-linux-android
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@v3
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.11.1'
+      - name: Install cargo-ndk and Android NDK
+        run: |
+          cargo install cargo-ndk
+          yes | sdkmanager "ndk;27.2.12479018" "platforms;android-35" "build-tools;35.0.0" > /dev/null
+          echo "ANDROID_NDK_HOME=${ANDROID_HOME}/ndk/27.2.12479018" >> "$GITHUB_ENV"
+      - name: Resolve release version from tag
+        id: ver
+        run: |
+          TAG="${GITHUB_REF_NAME#v}"
+          if [[ ! "$TAG" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then TAG="0.1.0"; fi
+          echo "version=$TAG" >> "$GITHUB_OUTPUT"
+          sed -i -E 's/^version = "[^"]+"/version = "'"${TAG}"'"/' Cargo.toml
+      - name: Build libspectra_mobile.so via cargo-ndk
+        run: bash mobile/android/build-rust.sh
+      - name: Build Android debug APK (unsigned release test build)
+        working-directory: mobile/android
+        env:
+          SPECTRA_VERSION: ${{ steps.ver.outputs.version }}
+        run: gradle assembleDebug --no-daemon
+      - name: Collect Android artifacts
+        run: |
+          mkdir -p dist
+          cp mobile/android/app/build/outputs/apk/debug/app-debug.apk \
+            "dist/spectra-${{ steps.ver.outputs.version }}-android-debug.apk"
+          tar -czf "dist/spectra-${{ steps.ver.outputs.version }}-android-jnilibs.tar.gz" \
+            -C mobile/android/app/src/main jniLibs
+      - uses: actions/upload-artifact@v4
+        with:
+          name: spectra-android-packages
+          path: dist/*
+
+  package-ios:
+    name: Package iOS (XCFramework & Swift Bridge)
+    needs: test-workspace
+    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-ios,aarch64-apple-ios-sim
+      - uses: Swatinem/rust-cache@v2
+      - name: Resolve release version from tag
+        id: ver
+        run: |
+          TAG="${GITHUB_REF_NAME#v}"
+          if [[ ! "$TAG" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then TAG="0.1.0"; fi
+          echo "version=$TAG" >> "$GITHUB_OUTPUT"
+          sed -i '' -E 's/^version = "[^"]+"/version = "'"${TAG}"'"/' Cargo.toml
+      - name: Build SpectraMobile.xcframework
+        run: bash mobile/ios/build-xcframework.sh
+      - name: Archive iOS XCFramework and SwiftUI sources
+        run: |
+          mkdir -p dist
+          zip -r "dist/spectra-${{ steps.ver.outputs.version }}-ios-xcframework.zip" \
+            mobile/ios/SpectraMobile.xcframework \
+            mobile/ios/include \
+            mobile/ios/SpectraMobile
+      - uses: actions/upload-artifact@v4
+        with:
+          name: spectra-ios-packages
+          path: dist/*
+
   github-release:
     name: Publish GitHub Release
-    needs: [ package-linux, package-macos, package-windows, package-novaos ]
+    needs: [ package-linux, package-macos, package-windows, package-novaos, package-android, package-ios ]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     steps:

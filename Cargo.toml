@@ -3,6 +3,7 @@ members = [
     "crates/spectra-core",
     "crates/spectra-ui",
     "crates/spectra-app",
+    "crates/spectra-mobile",
 ]
 resolver = "2"
 

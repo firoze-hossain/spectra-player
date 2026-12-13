@@ -64,35 +64,42 @@ fn exe_name(base: &str) -> String {
 }
 
 pub fn find_ffmpeg_bin() -> Option<PathBuf> {
-    let custom = spectra_bin_dir().join(exe_name("ffmpeg"));
-    if custom.is_file() {
-        return Some(custom);
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    {
+        return None;
     }
-    if let Ok(sidecar) = ffmpeg_sidecar::paths::ffmpeg_path().canonicalize() {
-        if sidecar.is_file() {
-            return Some(sidecar);
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    {
+        let custom = spectra_bin_dir().join(exe_name("ffmpeg"));
+        if custom.is_file() {
+            return Some(custom);
         }
-    }
-    let sidecar_raw = ffmpeg_sidecar::paths::ffmpeg_path();
-    if sidecar_raw.is_file() {
-        return Some(sidecar_raw);
-    }
-    if ffmpeg_sidecar::command::ffmpeg_is_installed() {
-        return Some(PathBuf::from("ffmpeg"));
-    }
-    // Check common macOS Homebrew / Linux / Windows locations
-    for candidate in [
-        "/opt/homebrew/bin/ffmpeg",
-        "/usr/local/bin/ffmpeg",
-        "/usr/bin/ffmpeg",
-        "C:\\ffmpeg\\bin\\ffmpeg.exe",
-    ] {
-        let p = Path::new(candidate);
-        if p.is_file() {
-            return Some(p.to_path_buf());
+        if let Ok(sidecar) = ffmpeg_sidecar::paths::ffmpeg_path().canonicalize() {
+            if sidecar.is_file() {
+                return Some(sidecar);
+            }
         }
+        let sidecar_raw = ffmpeg_sidecar::paths::ffmpeg_path();
+        if sidecar_raw.is_file() {
+            return Some(sidecar_raw);
+        }
+        if ffmpeg_sidecar::command::ffmpeg_is_installed() {
+            return Some(PathBuf::from("ffmpeg"));
+        }
+        // Check common macOS Homebrew / Linux / Windows locations
+        for candidate in [
+            "/opt/homebrew/bin/ffmpeg",
+            "/usr/local/bin/ffmpeg",
+            "/usr/bin/ffmpeg",
+            "C:\\ffmpeg\\bin\\ffmpeg.exe",
+        ] {
+            let p = Path::new(candidate);
+            if p.is_file() {
+                return Some(p.to_path_buf());
+            }
+        }
+        None
     }
-    None
 }
 
 pub fn find_ffprobe_bin() -> Option<PathBuf> {
@@ -124,6 +131,18 @@ pub fn find_ffprobe_bin() -> Option<PathBuf> {
 
 /// Downloads universal FFmpeg binaries into `spectra_bin_dir()` in the background.
 pub fn spawn_ffmpeg_downloader(status: Arc<Mutex<CodecStatus>>) {
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    {
+        if let Ok(mut s) = status.lock() {
+            *s = CodecStatus::Failed(
+                "External FFmpeg downloads are disabled on mobile sandboxes; using built-in pure-Rust decoders.".to_string(),
+            );
+        }
+        return;
+    }
+
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    {
     if find_ffmpeg_bin().is_some() {
         if let Ok(mut s) = status.lock() {
             *s = CodecStatus::Ready;
@@ -233,6 +252,7 @@ pub fn spawn_ffmpeg_downloader(status: Arc<Mutex<CodecStatus>>) {
             }
         }
     });
+    }
 }
 
 fn hide_window_cmd(cmd: &mut Command) {

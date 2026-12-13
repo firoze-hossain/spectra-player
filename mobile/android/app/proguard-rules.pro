@@ -1,0 +1,1 @@
+-keep class org.novaos.spectra.mobile.SpectraNative { *; }

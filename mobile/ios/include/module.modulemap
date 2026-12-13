@@ -1,0 +1,4 @@
+module SpectraMobileFFI {
+    header "spectra_mobile.h"
+    export *
+}
