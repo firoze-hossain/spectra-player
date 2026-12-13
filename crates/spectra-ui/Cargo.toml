@@ -9,7 +9,8 @@ repository = "https://github.com/firoze-hossain/spectra-player"
 
 [features]
 default = ["std"]
-std = ["spectra-core/std"]
+std = ["spectra-core/std", "dep:ab_glyph"]
 
 [dependencies]
 spectra-core = { path = "../spectra-core", default-features = false }
+ab_glyph = { version = "0.2.32", optional = true }

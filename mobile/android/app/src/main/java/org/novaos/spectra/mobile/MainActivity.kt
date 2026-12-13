@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Canvas
+import android.graphics.Paint
 import android.graphics.Rect
 import android.media.AudioAttributes
 import android.media.AudioFormat
@@ -48,6 +49,30 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
 
     @Volatile
     private var surfaceHeight: Int = 0
+
+    @Volatile
+    private var renderWidth: Int = 640
+
+    @Volatile
+    private var renderHeight: Int = 360
+
+    /**
+     * Computes a DPI-aware, aspect-locked logical render resolution so UI controls,
+     * menus, and text remain comfortably touch-sized and fast (60 fps) on every
+     * Android phone, compact screen, foldable, and tablet in portrait or landscape.
+     */
+    private fun updateRenderResolution(viewW: Int, viewH: Int) {
+        surfaceWidth = viewW.coerceAtLeast(1)
+        surfaceHeight = viewH.coerceAtLeast(1)
+        val density = resources.displayMetrics.density.coerceAtLeast(1f)
+        val dpW = surfaceWidth / density
+        val dpH = surfaceHeight / density
+        val targetMax = 960f
+        val maxDp = maxOf(dpW, dpH).coerceAtLeast(1f)
+        val scale = if (maxDp > targetMax) targetMax / maxDp else 1f
+        renderWidth = (dpW * scale).toInt().coerceIn(320, 960)
+        renderHeight = (dpH * scale).toInt().coerceIn(240, 960)
+    }
 
     private val openMediaLauncher =
         registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
@@ -132,14 +157,12 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
 
     override fun surfaceCreated(holder: SurfaceHolder) {
         val frame = holder.surfaceFrame
-        surfaceWidth = frame.width().coerceAtLeast(1)
-        surfaceHeight = frame.height().coerceAtLeast(1)
+        updateRenderResolution(frame.width(), frame.height())
         startRenderLoop(holder)
     }
 
     override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
-        surfaceWidth = width.coerceAtLeast(1)
-        surfaceHeight = height.coerceAtLeast(1)
+        updateRenderResolution(width, height)
     }
 
     override fun surfaceDestroyed(holder: SurfaceHolder) {
@@ -148,15 +171,17 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
 
     private fun handleTouch(event: MotionEvent): Boolean {
         if (handle == 0L || surfaceWidth <= 0 || surfaceHeight <= 0) return false
-        val x = event.x.toInt()
-        val y = event.y.toInt()
+        val rw = renderWidth.coerceAtLeast(1)
+        val rh = renderHeight.coerceAtLeast(1)
+        val x = ((event.x * rw) / surfaceWidth).toInt().coerceIn(0, rw - 1)
+        val y = ((event.y * rh) / surfaceHeight).toInt().coerceIn(0, rh - 1)
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
-                native.onTouchDown(handle, x, y, surfaceWidth, surfaceHeight)
+                native.onTouchDown(handle, x, y, rw, rh)
                 drainCommands()
             }
             MotionEvent.ACTION_MOVE -> {
-                native.onTouchMove(handle, x, y, true, surfaceWidth, surfaceHeight)
+                native.onTouchMove(handle, x, y, true, rw, rh)
             }
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                 native.onTouchUp(handle)
@@ -219,22 +244,27 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
             var lastMs = SystemClock.elapsedRealtime()
             var pixelBuf = IntArray(0)
             var bitmap: Bitmap? = null
-            var destRect = Rect()
+            var lastRw = 0
+            var lastRh = 0
+            val paint = Paint(Paint.FILTER_BITMAP_FLAG)
 
             while (rendering.get() && handle != 0L) {
                 val nowMs = SystemClock.elapsedRealtime()
                 val deltaMs = (nowMs - lastMs).coerceIn(1L, 100L)
                 lastMs = nowMs
 
-                val w = surfaceWidth.coerceAtLeast(1)
-                val h = surfaceHeight.coerceAtLeast(1)
+                val w = renderWidth.coerceAtLeast(1)
+                val h = renderHeight.coerceAtLeast(1)
+                val sw = surfaceWidth.coerceAtLeast(1)
+                val sh = surfaceHeight.coerceAtLeast(1)
                 val count = w * h
 
-                if (pixelBuf.size != count) {
+                if (pixelBuf.size != count || w != lastRw || h != lastRh) {
                     pixelBuf = IntArray(count)
                     bitmap?.recycle()
                     bitmap = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
-                    destRect = Rect(0, 0, w, h)
+                    lastRw = w
+                    lastRh = h
                 }
 
                 native.renderFrame(handle, deltaMs, w, h, pixelBuf)
@@ -250,7 +280,7 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
                 }
                 if (canvas != null) {
                     try {
-                        canvas.drawBitmap(bmp, null, destRect, null)
+                        canvas.drawBitmap(bmp, null, Rect(0, 0, sw, sh), paint)
                     } finally {
                         try {
                             holder.unlockCanvasAndPost(canvas)
