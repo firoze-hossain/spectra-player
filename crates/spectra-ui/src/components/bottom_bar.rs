@@ -166,9 +166,10 @@ pub fn render_bottom_bar(
         1,
     );
 
-    // 3. Transport Controls Row (responsive spacing so small windows never overlap)
+    // 3. Transport Controls Row (responsive VLC-style layout — never overlaps on portrait or landscape)
     let ctrl_y = bar_y + 27;
     let compact = bar_w < 780;
+    let ultra_compact = bar_w < 540;
     let mut cur_x = margin + 12;
     let is_hov = |r: Rect| hover_pos.map(|(hx, hy)| r.contains(hx, hy)).unwrap_or(false);
     let pill_bg = |r: Rect| Color::rgba(255, 255, 255, if is_hov(r) { 32 } else { 14 });
@@ -207,10 +208,15 @@ pub fn render_bottom_bar(
     draw_text(surface, surface_w, surface_h, cur_x + 6, ctrl_y + 9, ">|", Color::WHITE, 1);
     cur_x += 30;
 
-    let fs_rect = Rect::new(cur_x, ctrl_y + 3, 28, 26);
-    fill_rounded_rect(surface, surface_w, surface_h, fs_rect, 4, pill_bg(fs_rect));
-    draw_text(surface, surface_w, surface_h, cur_x + 5, ctrl_y + 9, "[ ]", Color::WHITE, 1);
-    cur_x += 32;
+    let fs_rect = if !ultra_compact {
+        let r = Rect::new(cur_x, ctrl_y + 3, 28, 26);
+        fill_rounded_rect(surface, surface_w, surface_h, r, 4, pill_bg(r));
+        draw_text(surface, surface_w, surface_h, cur_x + 5, ctrl_y + 9, "[ ]", Color::WHITE, 1);
+        cur_x += 32;
+        r
+    } else {
+        Rect::default()
+    };
 
     let eq_rect = Rect::new(cur_x, ctrl_y + 3, 28, 26);
     let eq_bg = if viz_or_eq_active { Color::rgb(14, 165, 233) } else { pill_bg(eq_rect) };
@@ -223,20 +229,30 @@ pub fn render_bottom_bar(
     draw_text(surface, surface_w, surface_h, cur_x + 7, ctrl_y + 9, "PL", Color::WHITE, 1);
     cur_x += 32;
 
-    let is_looping = loop_mode != LoopMode::None;
-    let loop_rect = Rect::new(cur_x, ctrl_y + 3, 30, 26);
-    let loop_bg = if is_looping { Color::rgb(56, 189, 248) } else { pill_bg(loop_rect) };
-    let loop_fg = if is_looping { Color::rgb(15, 23, 42) } else { Color::WHITE };
-    fill_rounded_rect(surface, surface_w, surface_h, loop_rect, 4, loop_bg);
-    draw_text(surface, surface_w, surface_h, cur_x + 5, ctrl_y + 9, loop_mode.badge(), loop_fg, 1);
-    cur_x += 34;
+    let loop_rect = if !ultra_compact {
+        let is_looping = loop_mode != LoopMode::None;
+        let r = Rect::new(cur_x, ctrl_y + 3, 30, 26);
+        let loop_bg = if is_looping { Color::rgb(56, 189, 248) } else { pill_bg(r) };
+        let loop_fg = if is_looping { Color::rgb(15, 23, 42) } else { Color::WHITE };
+        fill_rounded_rect(surface, surface_w, surface_h, r, 4, loop_bg);
+        draw_text(surface, surface_w, surface_h, cur_x + 5, ctrl_y + 9, loop_mode.badge(), loop_fg, 1);
+        cur_x += 34;
+        r
+    } else {
+        Rect::default()
+    };
 
-    let shuf_rect = Rect::new(cur_x, ctrl_y + 3, 30, 26);
-    let shuf_bg = if is_shuffling { Color::rgb(56, 189, 248) } else { pill_bg(shuf_rect) };
-    let shuf_fg = if is_shuffling { Color::rgb(15, 23, 42) } else { Color::WHITE };
-    fill_rounded_rect(surface, surface_w, surface_h, shuf_rect, 4, shuf_bg);
-    draw_text(surface, surface_w, surface_h, cur_x + 5, ctrl_y + 9, "RND", shuf_fg, 1);
-    cur_x += 34;
+    let shuf_rect = if !ultra_compact {
+        let r = Rect::new(cur_x, ctrl_y + 3, 30, 26);
+        let shuf_bg = if is_shuffling { Color::rgb(56, 189, 248) } else { pill_bg(r) };
+        let shuf_fg = if is_shuffling { Color::rgb(15, 23, 42) } else { Color::WHITE };
+        fill_rounded_rect(surface, surface_w, surface_h, r, 4, shuf_bg);
+        draw_text(surface, surface_w, surface_h, cur_x + 5, ctrl_y + 9, "RND", shuf_fg, 1);
+        cur_x += 34;
+        r
+    } else {
+        Rect::default()
+    };
 
     let (back_rect, fwd_rect) = if !compact {
         let br = Rect::new(cur_x, ctrl_y + 3, 28, 26);
@@ -247,86 +263,124 @@ pub fn render_bottom_bar(
         let fr = Rect::new(cur_x, ctrl_y + 3, 28, 26);
         fill_rounded_rect(surface, surface_w, surface_h, fr, 4, pill_bg(fr));
         draw_text(surface, surface_w, surface_h, cur_x + 4, ctrl_y + 9, "+10", Color::WHITE, 1);
+        cur_x += 32;
         (br, fr)
     } else {
         (Rect::default(), Rect::default())
     };
 
-    // 4. Right Toolbar Items: Snapshot, CC, Aspect, Speed, Volume Wedge (0..200%)
-    let mut right_x = bar_rect.right() - 12;
+    // 4. Right Toolbar Items (collision-guarded against `cur_x + 6`!)
+    let mut right_x = bar_rect.right() - 10;
+    let min_right_x = cur_x + 6;
 
-    right_x -= 30;
-    let snap_rect = Rect::new(right_x, ctrl_y + 3, 28, 26);
-    fill_rounded_rect(surface, surface_w, surface_h, snap_rect, 4, pill_bg(snap_rect));
-    draw_text(surface, surface_w, surface_h, right_x + 3, ctrl_y + 9, "CAM", Color::rgb(203, 213, 225), 1);
+    let snap_rect = if right_x - 32 >= min_right_x {
+        let snap_w = (measure_text("CAM", 1) + 10).max(32);
+        right_x -= snap_w;
+        let r = Rect::new(right_x, ctrl_y + 3, snap_w, 26);
+        fill_rounded_rect(surface, surface_w, surface_h, r, 4, pill_bg(r));
+        draw_text(surface, surface_w, surface_h, right_x + 5, ctrl_y + 9, "CAM", Color::rgb(203, 213, 225), 1);
+        right_x -= 4;
+        r
+    } else {
+        Rect::default()
+    };
 
-    right_x -= 32;
-    let cc_rect = Rect::new(right_x, ctrl_y + 3, 28, 26);
-    let cc_bg = if subtitles_active { Color::rgba(34, 197, 94, 60) } else { pill_bg(cc_rect) };
-    let cc_fg = if subtitles_active { Color::rgb(74, 222, 128) } else { Color::WHITE };
-    fill_rounded_rect(surface, surface_w, surface_h, cc_rect, 4, cc_bg);
-    draw_text(surface, surface_w, surface_h, right_x + 6, ctrl_y + 9, "CC", cc_fg, 1);
+    let cc_rect = if right_x - 28 >= min_right_x {
+        right_x -= 28;
+        let r = Rect::new(right_x, ctrl_y + 3, 28, 26);
+        let cc_bg = if subtitles_active { Color::rgba(34, 197, 94, 60) } else { pill_bg(r) };
+        let cc_fg = if subtitles_active { Color::rgb(74, 222, 128) } else { Color::WHITE };
+        fill_rounded_rect(surface, surface_w, surface_h, r, 4, cc_bg);
+        draw_text(surface, surface_w, surface_h, right_x + 6, ctrl_y + 9, "CC", cc_fg, 1);
+        right_x -= 4;
+        r
+    } else {
+        Rect::default()
+    };
 
     let aspect_rect = if !compact {
         let aspect_name = aspect.name();
         let aspect_w = measure_text(aspect_name, 1) + 12;
-        right_x -= aspect_w + 5;
-        let ar = Rect::new(right_x, ctrl_y + 3, aspect_w, 26);
-        fill_rounded_rect(surface, surface_w, surface_h, ar, 4, pill_bg(ar));
-        draw_text(surface, surface_w, surface_h, right_x + 6, ctrl_y + 9, aspect_name, Color::WHITE, 1);
-        ar
+        if right_x - aspect_w >= min_right_x {
+            right_x -= aspect_w;
+            let ar = Rect::new(right_x, ctrl_y + 3, aspect_w, 26);
+            fill_rounded_rect(surface, surface_w, surface_h, ar, 4, pill_bg(ar));
+            draw_text(surface, surface_w, surface_h, right_x + 6, ctrl_y + 9, aspect_name, Color::WHITE, 1);
+            right_x -= 4;
+            ar
+        } else {
+            Rect::default()
+        }
     } else {
         Rect::default()
     };
 
     let speed_text = format!("{:.2}x", speed).replace(".00x", ".0x");
     let speed_w = measure_text(&speed_text, 1) + 10;
-    right_x -= speed_w + 5;
-    let speed_rect = Rect::new(right_x, ctrl_y + 3, speed_w, 26);
-    let spd_bg = if (speed - 1.0).abs() > 0.05 { Color::rgba(245, 158, 11, 50) } else { Color::rgba(255, 255, 255, 14) };
-    fill_rounded_rect(surface, surface_w, surface_h, speed_rect, 4, spd_bg);
-    draw_text(surface, surface_w, surface_h, right_x + 5, ctrl_y + 9, &speed_text, Color::WHITE, 1);
+    let speed_rect = if right_x - speed_w >= min_right_x {
+        right_x -= speed_w;
+        let r = Rect::new(right_x, ctrl_y + 3, speed_w, 26);
+        let spd_bg = if (speed - 1.0).abs() > 0.05 { Color::rgba(245, 158, 11, 50) } else { Color::rgba(255, 255, 255, 14) };
+        fill_rounded_rect(surface, surface_w, surface_h, r, 4, spd_bg);
+        draw_text(surface, surface_w, surface_h, right_x + 5, ctrl_y + 9, &speed_text, Color::WHITE, 1);
+        right_x -= 4;
+        r
+    } else {
+        Rect::default()
+    };
 
     let effective_vol = if is_muted { 0.0 } else { volume };
     let vol_int = (effective_vol * 100.0).round() as i32;
     let vol_str = format!("{}%", vol_int);
     let vol_str_w = measure_text(&vol_str, 1);
-    right_x -= vol_str_w + 6;
     let vol_text_col = if effective_vol > 1.0 {
         Color::rgb(245, 158, 11)
     } else {
         Color::rgb(226, 232, 240)
     };
-    draw_text(surface, surface_w, surface_h, right_x, ctrl_y + 9, &vol_str, vol_text_col, 1);
+    if !ultra_compact && right_x - vol_str_w >= min_right_x {
+        right_x -= vol_str_w;
+        draw_text(surface, surface_w, surface_h, right_x, ctrl_y + 9, &vol_str, vol_text_col, 1);
+        right_x -= 6;
+    }
 
     let vol_w = 56;
-    right_x -= vol_w + 6;
-    let vol_slider_rect = Rect::new(right_x, ctrl_y + 4, vol_w, 24);
+    let vol_slider_rect = if !ultra_compact && right_x - vol_w >= min_right_x {
+        right_x -= vol_w;
+        let r = Rect::new(right_x, ctrl_y + 4, vol_w, 24);
+        for vx in 0..vol_w {
+            let h_at_x = 2 + (vx * 16) / vol_w;
+            let vy = r.bottom() - h_at_x;
+            fill_rect(surface, surface_w, surface_h, Rect::new(right_x + vx, vy, 1, h_at_x), Color::rgb(48, 54, 61));
+        }
+        let vol_frac = (effective_vol / 2.0).clamp(0.0, 1.0);
+        let fill_w = (vol_w as f32 * vol_frac) as i32;
+        for vx in 0..fill_w {
+            let h_at_x = 2 + (vx * 16) / vol_w;
+            let vy = r.bottom() - h_at_x;
+            let col = if vx > vol_w / 2 {
+                Color::rgb(245, 158, 11) // >100% boost zone
+            } else {
+                Color::rgb(56, 189, 248)
+            };
+            fill_rect(surface, surface_w, surface_h, Rect::new(right_x + vx, vy, 1, h_at_x), col);
+        }
+        right_x -= 4;
+        r
+    } else {
+        Rect::default()
+    };
 
-    for vx in 0..vol_w {
-        let h_at_x = 2 + (vx * 16) / vol_w;
-        let vy = vol_slider_rect.bottom() - h_at_x;
-        fill_rect(surface, surface_w, surface_h, Rect::new(right_x + vx, vy, 1, h_at_x), Color::rgb(48, 54, 61));
-    }
-
-    let vol_frac = (effective_vol / 2.0).clamp(0.0, 1.0);
-    let fill_w = (vol_w as f32 * vol_frac) as i32;
-    for vx in 0..fill_w {
-        let h_at_x = 2 + (vx * 16) / vol_w;
-        let vy = vol_slider_rect.bottom() - h_at_x;
-        let col = if vx > vol_w / 2 {
-            Color::rgb(245, 158, 11) // >100% boost zone
-        } else {
-            Color::rgb(56, 189, 248)
-        };
-        fill_rect(surface, surface_w, surface_h, Rect::new(right_x + vx, vy, 1, h_at_x), col);
-    }
-
-    right_x -= 28;
-    let vol_mute_rect = Rect::new(right_x, ctrl_y + 3, 24, 26);
-    fill_rounded_rect(surface, surface_w, surface_h, vol_mute_rect, 4, Color::rgba(255, 255, 255, 14));
-    let spk_glyph = if is_muted || volume == 0.0 { "x" } else { ")" };
-    draw_text(surface, surface_w, surface_h, right_x + 8, ctrl_y + 9, spk_glyph, Color::WHITE, 1);
+    let vol_mute_rect = if right_x - 24 >= min_right_x {
+        right_x -= 24;
+        let r = Rect::new(right_x, ctrl_y + 3, 24, 26);
+        fill_rounded_rect(surface, surface_w, surface_h, r, 4, Color::rgba(255, 255, 255, 14));
+        let spk_glyph = if is_muted || volume == 0.0 { "x" } else { ")" };
+        draw_text(surface, surface_w, surface_h, right_x + 8, ctrl_y + 9, spk_glyph, Color::WHITE, 1);
+        r
+    } else {
+        Rect::default()
+    };
 
     BottomBarActionAreas {
         bar_rect,

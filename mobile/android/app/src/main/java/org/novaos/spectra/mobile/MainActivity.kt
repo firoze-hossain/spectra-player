@@ -18,8 +18,10 @@ import android.view.MotionEvent
 import android.view.SurfaceHolder
 import android.view.SurfaceView
 import android.view.WindowManager
+import android.widget.FrameLayout
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
@@ -118,11 +120,30 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
         native = SpectraNative()
         handle = native.createHandle()
 
+        val root = FrameLayout(this).apply {
+            setBackgroundColor(android.graphics.Color.BLACK)
+        }
         surfaceView = SurfaceView(this).apply {
             holder.addCallback(this@MainActivity)
             setOnTouchListener { _, event -> handleTouch(event) }
         }
-        setContentView(surfaceView)
+        root.addView(
+            surfaceView,
+            FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT
+            )
+        )
+        // Respect Android 15 edge-to-edge status bar, navigation bar, and display cutout insets
+        // in both portrait and landscape so system chrome never overlaps Spectra's UI.
+        ViewCompat.setOnApplyWindowInsetsListener(root) { view, insets ->
+            val bars = insets.getInsets(
+                WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout()
+            )
+            view.setPadding(bars.left, bars.top, bars.right, bars.bottom)
+            insets
+        }
+        setContentView(root)
 
         handleIncomingIntent(intent)
     }

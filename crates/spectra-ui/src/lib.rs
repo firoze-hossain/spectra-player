@@ -138,4 +138,54 @@ mod tests {
         view.handle_click(btm.effects_eq_btn.x + 5, btm.effects_eq_btn.y + 5, 1024, 720);
         assert!(view.show_effects);
     }
+
+    #[test]
+    fn test_mobile_portrait_and_landscape_no_overflow_or_overlap() {
+        for (w, h) in [(360usize, 780usize), (412, 915), (840, 380)] {
+            let mut view = SpectraPlayerView::new();
+            let mut surface = vec![0u32; w * h];
+            view.render(&mut surface, w, h);
+
+            // Standby buttons must fit completely inside screen bounds
+            let idle = view.idle_areas.as_ref().unwrap();
+            for btn in [idle.open_file_btn, idle.open_folder_btn, idle.open_stream_btn] {
+                assert!(btn.x >= 0, "button x<0 at {w}x{h}: {btn:?}");
+                assert!(btn.right() <= w as i32, "button overflows right at {w}x{h}: {btn:?}");
+                assert!(btn.y >= 0 && btn.bottom() <= h as i32, "button overflows y at {w}x{h}: {btn:?}");
+            }
+
+            // Visible bottom bar buttons must fit inside bar and never overlap each other
+            let btm = view.bottom_areas.unwrap();
+            let visible: Vec<Rect> = [
+                btm.play_pause_btn,
+                btm.stop_btn,
+                btm.prev_btn,
+                btm.next_btn,
+                btm.fullscreen_btn,
+                btm.effects_eq_btn,
+                btm.playlist_btn,
+                btm.loop_btn,
+                btm.shuffle_btn,
+                btm.step_back_btn,
+                btm.step_fwd_btn,
+                btm.volume_mute_btn,
+                btm.volume_slider,
+                btm.speed_btn,
+                btm.aspect_btn,
+                btm.cc_btn,
+                btm.snap_btn,
+            ]
+            .into_iter()
+            .filter(|r| r.w > 0 && r.h > 0)
+            .collect();
+
+            for (i, a) in visible.iter().enumerate() {
+                assert!(a.x >= btm.bar_rect.x && a.right() <= btm.bar_rect.right(), "btn overflows bar at {w}x{h}: {a:?}");
+                for b in visible.iter().skip(i + 1) {
+                    let overlaps = a.x < b.right() && a.right() > b.x && a.y < b.bottom() && a.bottom() > b.y;
+                    assert!(!overlaps, "buttons overlap at {w}x{h}: {a:?} vs {b:?}");
+                }
+            }
+        }
+    }
 }

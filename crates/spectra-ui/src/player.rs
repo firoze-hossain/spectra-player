@@ -1672,9 +1672,11 @@ fn render_standby_stage(
         2,
     );
 
+    let is_portrait = w < 520;
     let title = "SPECTRA MEDIA PLAYER";
-    let tw = measure_text(title, 2);
-    draw_text(surface, w, h, cx - tw / 2, cy + 26, title, Color::WHITE, 2);
+    let title_scale = if measure_text(title, 2) <= w - 28 { 2 } else { 1 };
+    let tw = measure_text(title, title_scale);
+    draw_text(surface, w, h, cx - tw / 2, cy + 26, title, Color::WHITE, title_scale);
 
     let hint = "Drop any video, audio, subtitle, or playlist file here";
     let hw = measure_text(hint, 1);
@@ -1682,24 +1684,35 @@ fn render_standby_stage(
         surface,
         w,
         h,
-        cx - hw / 2,
+        (cx - hw / 2).max(12),
         cy + 52,
         hint,
         Color::rgb(148, 163, 184),
         1,
     );
 
-    // Quick-action buttons: [ Open File ] [ Open Folder ] [ Network Stream ]
+    // Quick-action buttons: horizontal row on landscape/desktop, stacked VLC-style on narrow portrait phones.
     let btn_y = cy + 78;
-    let btn_w = 134;
-    let btn_h = 30;
-    let gap = 12;
-    let total_w = btn_w * 3 + gap * 2;
-    let start_x = cx - total_w / 2;
-
-    let open_file_btn = Rect::new(start_x, btn_y, btn_w, btn_h);
-    let open_folder_btn = Rect::new(start_x + btn_w + gap, btn_y, btn_w, btn_h);
-    let open_stream_btn = Rect::new(start_x + (btn_w + gap) * 2, btn_y, btn_w, btn_h);
+    let (btn_w, btn_h, open_file_btn, open_folder_btn, open_stream_btn, rec_start_y) = if is_portrait {
+        let bw = (w - 48).clamp(180, 280);
+        let bh = 36;
+        let vgap = 10;
+        let sx = cx - bw / 2;
+        let b1 = Rect::new(sx, btn_y, bw, bh);
+        let b2 = Rect::new(sx, btn_y + bh + vgap, bw, bh);
+        let b3 = Rect::new(sx, btn_y + (bh + vgap) * 2, bw, bh);
+        (bw, bh, b1, b2, b3, b3.bottom() + 18)
+    } else {
+        let bw = 134;
+        let bh = 30;
+        let gap = 12;
+        let total_w = bw * 3 + gap * 2;
+        let start_x = cx - total_w / 2;
+        let b1 = Rect::new(start_x, btn_y, bw, bh);
+        let b2 = Rect::new(start_x + bw + gap, btn_y, bw, bh);
+        let b3 = Rect::new(start_x + (bw + gap) * 2, btn_y, bw, bh);
+        (bw, bh, b1, b2, b3, btn_y + 46)
+    };
 
     fill_rounded_rect(
         surface,
@@ -1710,13 +1723,13 @@ fn render_standby_stage(
         Color::rgba(56, 189, 248, if is_hov(open_file_btn) { 80 } else { 45 }),
     );
     draw_rect_outline(surface, w, h, open_file_btn, 1, Color::rgb(56, 189, 248));
-    let l1 = "Open File (Ctrl+O)";
+    let l1 = if is_portrait { "Open Media File" } else { "Open File (Ctrl+O)" };
     draw_text(
         surface,
         w,
         h,
         open_file_btn.x + (btn_w - measure_text(l1, 1)) / 2,
-        open_file_btn.y + 11,
+        open_file_btn.y + (btn_h - 10) / 2,
         l1,
         Color::WHITE,
         1,
@@ -1744,7 +1757,7 @@ fn render_standby_stage(
         w,
         h,
         open_folder_btn.x + (btn_w - measure_text(l2, 1)) / 2,
-        open_folder_btn.y + 11,
+        open_folder_btn.y + (btn_h - 10) / 2,
         l2,
         Color::rgb(226, 232, 240),
         1,
@@ -1772,15 +1785,15 @@ fn render_standby_stage(
         w,
         h,
         open_stream_btn.x + (btn_w - measure_text(l3, 1)) / 2,
-        open_stream_btn.y + 11,
+        open_stream_btn.y + (btn_h - 10) / 2,
         l3,
         Color::rgb(226, 232, 240),
         1,
     );
 
     let mut recent_rects = Vec::new();
-    if !recent_paths.is_empty() && h > 420 {
-        let rec_y = btn_y + 46;
+    if !recent_paths.is_empty() && h > 420 && rec_start_y + 24 < h - 92 {
+        let rec_y = rec_start_y;
         let rec_hdr = "Recent Media:";
         draw_text(
             surface,

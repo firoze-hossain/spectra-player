@@ -42,45 +42,60 @@ pub fn render_top_bar(
     draw_text(surface, surface_w, surface_h, 20, top_y + 13, ">", Color::rgb(15, 23, 42), 2);
 
     let title_x = 48;
-    let max_title_chars = ((surface_w - 440).max(160) / 7) as usize;
-    let title = if metadata.title.chars().count() > max_title_chars {
-        let cut: String = metadata.title.chars().take(max_title_chars.saturating_sub(3)).collect();
-        format!("{cut}...")
-    } else {
-        metadata.title.clone()
-    };
-    draw_text(surface, surface_w, surface_h, title_x, top_y + 8, &title, Color::WHITE, 1);
+    // Reserve space for right-hand buttons ([OPEN] [i] [==] [[]]) so text never collides on narrow portrait screens.
+    let right_buttons_left = surface_w - 166;
+    let avail_text_w = (right_buttons_left - title_x - 10).max(40);
 
-    let sub_line = if metadata.is_live_file {
-        if metadata.artist.is_empty() || metadata.artist == "Local Media File" {
-            metadata.path.clone()
+    let truncate_to_width = |s: &str, max_w: i32| -> String {
+        if measure_text(s, 1) <= max_w {
+            return s.to_string();
+        }
+        let mut out = String::new();
+        for ch in s.chars() {
+            out.push(ch);
+            if measure_text(&format!("{out}..."), 1) > max_w {
+                out.pop();
+                break;
+            }
+        }
+        format!("{out}...")
+    };
+
+    let compact_header = surface_w < 460;
+    let title = truncate_to_width(&metadata.title, avail_text_w);
+    let title_y = if compact_header { top_y + 15 } else { top_y + 8 };
+    draw_text(surface, surface_w, surface_h, title_x, title_y, &title, Color::WHITE, 1);
+
+    let sub_trimmed = if compact_header {
+        String::new()
+    } else {
+        let sub_line = if metadata.is_live_file {
+            if metadata.artist.is_empty() || metadata.artist == "Local Media File" {
+                metadata.path.clone()
+            } else {
+                metadata.artist.clone()
+            }
         } else {
             metadata.artist.clone()
-        }
-    } else {
-        metadata.artist.clone()
+        };
+        truncate_to_width(&sub_line, avail_text_w)
     };
-    let sub_chars = sub_line.chars().count();
-    let sub_trimmed = if sub_chars > 48 {
-        let cut: String = sub_line.chars().skip(sub_chars.saturating_sub(45)).collect();
-        format!("...{cut}")
-    } else {
-        sub_line
-    };
-    draw_text(
-        surface,
-        surface_w,
-        surface_h,
-        title_x,
-        top_y + 22,
-        &sub_trimmed,
-        Color::rgb(148, 163, 184),
-        1,
-    );
+    if !sub_trimmed.is_empty() {
+        draw_text(
+            surface,
+            surface_w,
+            surface_h,
+            title_x,
+            top_y + 22,
+            &sub_trimmed,
+            Color::rgb(148, 163, 184),
+            1,
+        );
+    }
 
     // 2. Dynamic Badges (Resolution, Format, FPS/Rate, Backend) — shown for active media
     let mut badge_x = title_x + measure_text(&title, 1).max(measure_text(&sub_trimmed, 1)) + 16;
-    let right_limit = surface_w - 190;
+    let right_limit = right_buttons_left - 8;
 
     if !metadata.is_live_file {
         let ready_text = "STANDBY";
