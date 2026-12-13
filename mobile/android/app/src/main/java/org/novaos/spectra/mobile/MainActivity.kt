@@ -17,6 +17,7 @@ import android.os.Bundle
 import android.os.Process
 import android.os.SystemClock
 import android.provider.OpenableColumns
+import android.view.Gravity
 import android.view.MotionEvent
 import android.view.SurfaceHolder
 import android.view.SurfaceView
@@ -42,10 +43,38 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
     private lateinit var native: SpectraNative
     private var handle: Long = 0L
 
+    private lateinit var rootContainer: FrameLayout
     private lateinit var surfaceView: SurfaceView
     private lateinit var videoSurfaceView: SurfaceView
     private lateinit var videoPlayer: AndroidVideoPlayer
     private val rendering = AtomicBoolean(false)
+
+    @Volatile
+    private var videoAspectW: Int = 16
+
+    @Volatile
+    private var videoAspectH: Int = 9
+
+    /** Fits `videoSurfaceView` centered inside `rootContainer` with exact aspect ratio (VLC mobile behavior). */
+    private fun applyVideoAspectLayout() {
+        runOnUiThread {
+            if (!::rootContainer.isInitialized || !::videoSurfaceView.isInitialized) return@runOnUiThread
+            val cw = (rootContainer.width - rootContainer.paddingLeft - rootContainer.paddingRight).coerceAtLeast(1)
+            val ch = (rootContainer.height - rootContainer.paddingTop - rootContainer.paddingBottom).coerceAtLeast(1)
+            val vw = videoAspectW.coerceAtLeast(1).toFloat()
+            val vh = videoAspectH.coerceAtLeast(1).toFloat()
+            val containerRatio = cw.toFloat() / ch.toFloat()
+            val videoRatio = vw / vh
+
+            val (outW, outH) = if (videoRatio > containerRatio) {
+                cw to (cw / videoRatio).toInt().coerceAtLeast(1)
+            } else {
+                (ch * videoRatio).toInt().coerceAtLeast(1) to ch
+            }
+            val lp = FrameLayout.LayoutParams(outW, outH, Gravity.CENTER)
+            videoSurfaceView.layoutParams = lp
+        }
+    }
     private val audioRunning = AtomicBoolean(false)
 
     private var renderThread: Thread? = null
@@ -148,10 +177,18 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
 
         videoPlayer = AndroidVideoPlayer(
             getPositionMs = { if (handle != 0L) native.getPositionMs(handle) else 0L },
+            getDurationMs = { if (handle != 0L) native.getDurationMs(handle) else 0L },
             getState = { if (handle != 0L) native.getState(handle) else 0 },
             onDurationDetected = { durMs ->
                 if (handle != 0L && durMs > 0L) {
                     native.setDurationMs(handle, durMs)
+                }
+            },
+            onVideoSizeChanged = { vw, vh ->
+                if (vw > 0 && vh > 0) {
+                    videoAspectW = vw
+                    videoAspectH = vh
+                    applyVideoAspectLayout()
                 }
             },
             onVideoActiveChanged = { active ->
@@ -163,6 +200,10 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
 
         val root = FrameLayout(this).apply {
             setBackgroundColor(android.graphics.Color.BLACK)
+        }
+        rootContainer = root
+        root.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
+            applyVideoAspectLayout()
         }
         // Bottom layer: hardware-accelerated MediaCodec video Surface (H.264 High, HEVC, VP9, AV1)
         videoSurfaceView = SurfaceView(this).apply {
@@ -189,7 +230,8 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
             videoSurfaceView,
             FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT,
-                FrameLayout.LayoutParams.MATCH_PARENT
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                Gravity.CENTER
             )
         )
         root.addView(
@@ -370,7 +412,7 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
                     val beforePos = gestureStartPosMs
                     native.onTouchUp(handle)
                     val afterPos = native.getPositionMs(handle)
-                    if (abs(afterPos - beforePos) > 600L) {
+                    if (abs(afterPos - beforePos) > 150L) {
                         videoPlayer.seekTo(afterPos)
                     }
                     drainCommands()

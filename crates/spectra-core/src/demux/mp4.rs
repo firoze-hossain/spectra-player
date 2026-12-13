@@ -81,6 +81,15 @@ impl Mp4Demuxer {
                                 if timescale > 0 {
                                     duration_ms = (dur as u64 * 1000) / (timescale as u64);
                                 }
+                            } else if version == 1 && c_payload.len() >= 36 {
+                                timescale = u32::from_be_bytes([c_payload[20], c_payload[21], c_payload[22], c_payload[23]]);
+                                let dur = u64::from_be_bytes([
+                                    c_payload[24], c_payload[25], c_payload[26], c_payload[27],
+                                    c_payload[28], c_payload[29], c_payload[30], c_payload[31],
+                                ]);
+                                if timescale > 0 {
+                                    duration_ms = dur.saturating_mul(1000) / (timescale as u64);
+                                }
                             }
                         } else if c_type == b"trak" {
                             // Track container: inspect tkhd and mdia
