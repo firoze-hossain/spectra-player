@@ -13,10 +13,12 @@ import kotlin.math.abs
 /**
  * Hardware-accelerated Android video decoder powered by `MediaExtractor` + `MediaCodec`.
  * - Plays H.264 High/Main/Baseline, HEVC (H.265), VP9, and AV1 up to 4K/60fps.
- * - Reports exact container duration (`MediaFormat.KEY_DURATION` + `MediaMetadataRetriever` fallback).
+ * - Resolves true container duration even when MP4 headers say `Duration: Unknown`
+ *   (MediaMetadataRetriever -> MediaFormat.KEY_DURATION -> end-seek / fast packet-PTS scan).
  * - Reports exact display video dimensions (respecting rotation metadata) so portrait & landscape
- *   always preserve aspect ratio with zero stretching (just like VLC mobile).
- * - Keeps the last frame visible during seek (`forceRenderNext`) so seeking never flashes black.
+ *   always preserve aspect ratio with zero stretching (VLC mobile behavior).
+ * - Recovers automatically from chipset `MediaCodec.flush()` stalls or broken seek indices by
+ *   recreating the decoder cleanly instead of leaving a permanently black screen.
  */
 class AndroidVideoPlayer(
     private val getPositionMs: () -> Long,
@@ -36,6 +38,9 @@ class AndroidVideoPlayer(
     @Volatile
     private var targetSurface: Surface? = null
 
+    @Volatile
+    private var cachedDurationMs: Long = 0L
+
     fun setSurface(surface: Surface?) {
         targetSurface = surface
         val path = currentPath
@@ -48,12 +53,16 @@ class AndroidVideoPlayer(
 
     fun open(path: String) {
         currentPath = path
+        cachedDurationMs = 0L
         pendingSeekMs.set(-1L)
         stopWorker()
 
-        // Immediately query container metadata synchronously so duration & aspect ratio
-        // are exact from frame 1 (never showing 01:00 or stretched portrait video).
-        probeMetadata(path)
+        val durMs = probeRealDurationMs(path)
+        if (durMs > 0L) {
+            cachedDurationMs = durMs
+            onDurationDetected(durMs)
+        }
+        probeVideoDimensions(path)
 
         val surface = targetSurface
         if (surface != null && surface.isValid) {
@@ -61,15 +70,10 @@ class AndroidVideoPlayer(
         }
     }
 
-    private fun probeMetadata(path: String) {
+    private fun probeVideoDimensions(path: String) {
         val mmr = MediaMetadataRetriever()
         try {
             mmr.setDataSource(path)
-            val durStr = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
-            val durMs = durStr?.toLongOrNull() ?: 0L
-            if (durMs > 0L) {
-                onDurationDetected(durMs)
-            }
             val rawW = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull() ?: 0
             val rawH = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull() ?: 0
             val rot = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)?.toIntOrNull() ?: 0
@@ -89,13 +93,87 @@ class AndroidVideoPlayer(
         }
     }
 
-    /** Schedules an immediate seek without restarting the decoder or flashing black. */
+    /**
+     * Determines real duration even for MP4/DASH files whose `mvhd` duration is 0 / `Unknown`.
+     * Order: MediaMetadataRetriever -> MediaFormat.KEY_DURATION -> end-seek -> fast PTS packet scan.
+     */
+    private fun probeRealDurationMs(path: String): Long {
+        // 1. Standard Android MediaMetadataRetriever
+        val mmr = MediaMetadataRetriever()
+        try {
+            mmr.setDataSource(path)
+            val dur = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
+            if (dur > 0L) return dur
+        } catch (_: Throwable) {
+        } finally {
+            try {
+                mmr.release()
+            } catch (_: Throwable) {
+            }
+        }
+
+        // 2. MediaExtractor track KEY_DURATION, then end-seek, then headerless packet PTS scan
+        val ex = MediaExtractor()
+        try {
+            ex.setDataSource(path)
+            var bestTrack = -1
+            var maxFmtDur = 0L
+            for (i in 0 until ex.trackCount) {
+                val f = ex.getTrackFormat(i)
+                if (f.containsKey(MediaFormat.KEY_DURATION)) {
+                    val d = f.getLong(MediaFormat.KEY_DURATION) / 1000L
+                    if (d > maxFmtDur) maxFmtDur = d
+                }
+                val mime = f.getString(MediaFormat.KEY_MIME) ?: continue
+                if (bestTrack < 0 && mime.startsWith("video/")) bestTrack = i
+                if (bestTrack < 0 && mime.startsWith("audio/")) bestTrack = i
+            }
+            if (maxFmtDur > 0L) return maxFmtDur
+
+            if (bestTrack >= 0) {
+                ex.selectTrack(bestTrack)
+                // Fast jump to near end of file
+                ex.seekTo(Long.MAX_VALUE / 4, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
+                var maxPtsUs = ex.sampleTime
+                var steps = 0
+                while (ex.advance() && steps < 4000) {
+                    val pts = ex.sampleTime
+                    if (pts > maxPtsUs) maxPtsUs = pts
+                    steps++
+                }
+                if (maxPtsUs > 0L) return maxPtsUs / 1000L
+
+                // Full header-only PTS scan fallback (no decoding, takes ~10-25ms for a 35MB MP4)
+                ex.seekTo(0L, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
+                maxPtsUs = 0L
+                var count = 0
+                while (count < 200_000) {
+                    val pts = ex.sampleTime
+                    if (pts < 0L) break
+                    if (pts > maxPtsUs) maxPtsUs = pts
+                    if (!ex.advance()) break
+                    count++
+                }
+                if (maxPtsUs > 0L) return maxPtsUs / 1000L
+            }
+        } catch (_: Throwable) {
+        } finally {
+            try {
+                ex.release()
+            } catch (_: Throwable) {
+            }
+        }
+        return 0L
+    }
+
+    /** Schedules an immediate seek without leaving a black screen. */
     fun seekTo(targetMs: Long) {
         pendingSeekMs.set(targetMs.coerceAtLeast(0L))
     }
 
     fun stop() {
         currentPath = null
+        cachedDurationMs = 0L
         pendingSeekMs.set(-1L)
         stopWorker()
         onVideoActiveChanged(false)
@@ -108,59 +186,83 @@ class AndroidVideoPlayer(
         worker = null
     }
 
+    private fun openExtractorAndCodec(
+        path: String,
+        surface: Surface,
+        startSeekMs: Long
+    ): Triple<MediaExtractor, MediaCodec, Int>? {
+        val extractor = MediaExtractor()
+        try {
+            extractor.setDataSource(path)
+            var videoTrackIdx = -1
+            var format: MediaFormat? = null
+
+            for (i in 0 until extractor.trackCount) {
+                val f = extractor.getTrackFormat(i)
+                val mime = f.getString(MediaFormat.KEY_MIME) ?: continue
+                if (videoTrackIdx < 0 && mime.startsWith("video/")) {
+                    videoTrackIdx = i
+                    format = f
+                    break
+                }
+            }
+            if (videoTrackIdx < 0 || format == null) {
+                extractor.release()
+                return null
+            }
+
+            val fw = if (format.containsKey(MediaFormat.KEY_WIDTH)) format.getInteger(MediaFormat.KEY_WIDTH) else 0
+            val fh = if (format.containsKey(MediaFormat.KEY_HEIGHT)) format.getInteger(MediaFormat.KEY_HEIGHT) else 0
+            val frot = if (format.containsKey(MediaFormat.KEY_ROTATION)) format.getInteger(MediaFormat.KEY_ROTATION) else 0
+            if (fw > 0 && fh > 0) {
+                if (frot == 90 || frot == 270) {
+                    onVideoSizeChanged(fh, fw)
+                } else {
+                    onVideoSizeChanged(fw, fh)
+                }
+            }
+
+            val mime = format.getString(MediaFormat.KEY_MIME) ?: run {
+                extractor.release()
+                return null
+            }
+            extractor.selectTrack(videoTrackIdx)
+            if (startSeekMs > 0L) {
+                extractor.seekTo(startSeekMs * 1000L, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
+                if (extractor.sampleTime < 0L) {
+                    extractor.seekTo(startSeekMs * 1000L, MediaExtractor.SEEK_TO_CLOSEST_SYNC)
+                }
+                if (extractor.sampleTime < 0L) {
+                    extractor.seekTo(0L, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
+                }
+            }
+
+            val codec = MediaCodec.createDecoderByType(mime)
+            codec.configure(format, surface, null, 0)
+            codec.start()
+            return Triple(extractor, codec, videoTrackIdx)
+        } catch (_: Throwable) {
+            try {
+                extractor.release()
+            } catch (_: Throwable) {
+            }
+            return null
+        }
+    }
+
     private fun startDecoder(path: String, surface: Surface) {
         if (running.getAndSet(true)) return
         worker = thread(name = "spectra-mediacodec", start = true) {
             var extractor: MediaExtractor? = null
             var codec: MediaCodec? = null
             try {
-                extractor = MediaExtractor().apply { setDataSource(path) }
-                var videoTrackIdx = -1
-                var format: MediaFormat? = null
-                var maxDurationMs = 0L
-
-                for (i in 0 until extractor.trackCount) {
-                    val f = extractor.getTrackFormat(i)
-                    if (f.containsKey(MediaFormat.KEY_DURATION)) {
-                        val durMs = f.getLong(MediaFormat.KEY_DURATION) / 1000L
-                        if (durMs > maxDurationMs) {
-                            maxDurationMs = durMs
-                        }
-                    }
-                    val mime = f.getString(MediaFormat.KEY_MIME) ?: continue
-                    if (videoTrackIdx < 0 && mime.startsWith("video/")) {
-                        videoTrackIdx = i
-                        format = f
-                    }
-                }
-
-                if (maxDurationMs > 0L) {
-                    onDurationDetected(maxDurationMs)
-                }
-
-                if (videoTrackIdx < 0 || format == null) {
+                val initial = openExtractorAndCodec(path, surface, 0L)
+                if (initial == null) {
                     onVideoActiveChanged(false)
                     return@thread
                 }
-
-                // Report exact display dimensions respecting rotation metadata.
-                val fw = if (format.containsKey(MediaFormat.KEY_WIDTH)) format.getInteger(MediaFormat.KEY_WIDTH) else 0
-                val fh = if (format.containsKey(MediaFormat.KEY_HEIGHT)) format.getInteger(MediaFormat.KEY_HEIGHT) else 0
-                val frot = if (format.containsKey(MediaFormat.KEY_ROTATION)) format.getInteger(MediaFormat.KEY_ROTATION) else 0
-                if (fw > 0 && fh > 0) {
-                    if (frot == 90 || frot == 270) {
-                        onVideoSizeChanged(fh, fw)
-                    } else {
-                        onVideoSizeChanged(fw, fh)
-                    }
-                }
-
-                val mime = format.getString(MediaFormat.KEY_MIME) ?: return@thread
-                extractor.selectTrack(videoTrackIdx)
-                codec = MediaCodec.createDecoderByType(mime).apply {
-                    configure(format, surface, null, 0)
-                    start()
-                }
+                extractor = initial.first
+                codec = initial.second
                 onVideoActiveChanged(true)
 
                 val info = MediaCodec.BufferInfo()
@@ -168,14 +270,15 @@ class AndroidVideoPlayer(
                 var sawOutputEos = false
                 var lastRenderedPtsMs = -1L
                 var forceRenderNext = true
+                var seekStartedWallMs = 0L
 
                 while (running.get()) {
-                    // Ensure Rust never overwrites the real container duration with a 60_000ms fallback.
-                    if (maxDurationMs > 0L && abs(getDurationMs() - maxDurationMs) > 500L) {
-                        onDurationDetected(maxDurationMs)
+                    // Always keep real duration synced into Rust (never let 60_000ms fallback stick).
+                    val dur = cachedDurationMs
+                    if (dur > 0L && abs(getDurationMs() - dur) > 500L) {
+                        onDurationDetected(dur)
                     }
 
-                    // 0 = Stopped, 1 = Playing, 2 = Paused, 3 = Buffering, 4 = Ended
                     val state = getState()
                     val explicitSeek = pendingSeekMs.getAndSet(-1L)
                     val clockMs = getPositionMs()
@@ -188,15 +291,54 @@ class AndroidVideoPlayer(
                     val seekTarget = if (explicitSeek >= 0L) explicitSeek else driftSeek
 
                     if (seekTarget >= 0L) {
+                        var seekOk = false
                         try {
-                            extractor.seekTo(seekTarget * 1000L, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
-                            codec.flush()
-                            sawInputEos = false
-                            sawOutputEos = false
-                            forceRenderNext = true
-                            lastRenderedPtsMs = seekTarget
+                            extractor?.seekTo(seekTarget * 1000L, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
+                            if ((extractor?.sampleTime ?: -1L) < 0L) {
+                                extractor?.seekTo(seekTarget * 1000L, MediaExtractor.SEEK_TO_CLOSEST_SYNC)
+                            }
+                            if ((extractor?.sampleTime ?: -1L) >= 0L) {
+                                codec?.flush()
+                                seekOk = true
+                            }
                         } catch (_: Throwable) {
+                            seekOk = false
                         }
+
+                        if (!seekOk) {
+                            // Full clean decoder reopen at target position (immune to flush bugs).
+                            try { codec?.stop() } catch (_: Throwable) {}
+                            try { codec?.release() } catch (_: Throwable) {}
+                            try { extractor?.release() } catch (_: Throwable) {}
+                            val reopened = openExtractorAndCodec(path, surface, seekTarget)
+                            if (reopened != null) {
+                                extractor = reopened.first
+                                codec = reopened.second
+                            }
+                        }
+
+                        sawInputEos = false
+                        sawOutputEos = false
+                        forceRenderNext = true
+                        seekStartedWallMs = System.currentTimeMillis()
+                        lastRenderedPtsMs = seekTarget
+                    }
+
+                    // Watchdog: if MediaCodec.flush() stalled on a chipset bug after a seek (> 450ms no frame),
+                    // cleanly reopen the hardware decoder at `lastRenderedPtsMs` so the screen never stays black!
+                    if (forceRenderNext && seekStartedWallMs > 0L && System.currentTimeMillis() - seekStartedWallMs > 450L) {
+                        val recoverAt = lastRenderedPtsMs.coerceAtLeast(0L)
+                        try { codec?.stop() } catch (_: Throwable) {}
+                        try { codec?.release() } catch (_: Throwable) {}
+                        try { extractor?.release() } catch (_: Throwable) {}
+                        val reopened = openExtractorAndCodec(path, surface, recoverAt)
+                        if (reopened != null) {
+                            extractor = reopened.first
+                            codec = reopened.second
+                        }
+                        sawInputEos = false
+                        sawOutputEos = false
+                        seekStartedWallMs = System.currentTimeMillis()
                     }
 
                     if (state == 0) {
@@ -212,70 +354,81 @@ class AndroidVideoPlayer(
                         continue
                     }
 
-                    if (!sawInputEos) {
-                        val inIdx = codec.dequeueInputBuffer(5_000)
-                        if (inIdx >= 0) {
-                            val inBuf = codec.getInputBuffer(inIdx)
-                            if (inBuf != null) {
-                                val sampleSize = extractor.readSampleData(inBuf, 0)
-                                if (sampleSize < 0) {
-                                    codec.queueInputBuffer(
-                                        inIdx, 0, 0, 0, MediaCodec.BUFFER_FLAG_END_OF_STREAM
-                                    )
-                                    sawInputEos = true
-                                } else {
-                                    val ptsUs = extractor.sampleTime
-                                    codec.queueInputBuffer(inIdx, 0, sampleSize, ptsUs, 0)
-                                    extractor.advance()
+                    val ex = extractor ?: break
+                    val dec = codec ?: break
+
+                    try {
+                        if (!sawInputEos) {
+                            val inIdx = dec.dequeueInputBuffer(5_000)
+                            if (inIdx >= 0) {
+                                val inBuf = dec.getInputBuffer(inIdx)
+                                if (inBuf != null) {
+                                    val sampleSize = ex.readSampleData(inBuf, 0)
+                                    if (sampleSize < 0) {
+                                        dec.queueInputBuffer(
+                                            inIdx, 0, 0, 0, MediaCodec.BUFFER_FLAG_END_OF_STREAM
+                                        )
+                                        sawInputEos = true
+                                    } else {
+                                        val ptsUs = ex.sampleTime
+                                        dec.queueInputBuffer(inIdx, 0, sampleSize, ptsUs, 0)
+                                        ex.advance()
+                                    }
                                 }
                             }
                         }
-                    }
 
-                    val outIdx = codec.dequeueOutputBuffer(info, 5_000)
-                    if (outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
-                        val outFmt = codec.outputFormat
-                        val ow = if (outFmt.containsKey(MediaFormat.KEY_WIDTH)) outFmt.getInteger(MediaFormat.KEY_WIDTH) else 0
-                        val oh = if (outFmt.containsKey(MediaFormat.KEY_HEIGHT)) outFmt.getInteger(MediaFormat.KEY_HEIGHT) else 0
-                        if (ow > 0 && oh > 0) {
-                            onVideoSizeChanged(ow, oh)
-                        }
-                    } else if (outIdx >= 0) {
-                        if ((info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) {
-                            sawOutputEos = true
-                        }
-                        val ptsMs = info.presentationTimeUs / 1000L
-                        val targetMs = getPositionMs()
-                        val diffMs = ptsMs - targetMs
+                        val outIdx = dec.dequeueOutputBuffer(info, 5_000)
+                        if (outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
+                            val outFmt = dec.outputFormat
+                            val ow = if (outFmt.containsKey(MediaFormat.KEY_WIDTH)) outFmt.getInteger(MediaFormat.KEY_WIDTH) else 0
+                            val oh = if (outFmt.containsKey(MediaFormat.KEY_HEIGHT)) outFmt.getInteger(MediaFormat.KEY_HEIGHT) else 0
+                            if (ow > 0 && oh > 0) {
+                                onVideoSizeChanged(ow, oh)
+                            }
+                        } else if (outIdx >= 0) {
+                            if ((info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) {
+                                sawOutputEos = true
+                            }
+                            val ptsMs = info.presentationTimeUs / 1000L
+                            val targetMs = getPositionMs()
+                            val diffMs = ptsMs - targetMs
 
-                        if (!forceRenderNext && diffMs > 12L && diffMs < 500L) {
-                            Thread.sleep((diffMs - 4L).coerceAtMost(40L))
-                        }
+                            if (!forceRenderNext && diffMs > 12L && diffMs < 500L) {
+                                Thread.sleep((diffMs - 4L).coerceAtMost(40L))
+                            }
 
-                        // Always render the first frame after open/seek so the screen never flashes black.
-                        val render = forceRenderNext || diffMs > -200L || lastRenderedPtsMs < 0L
-                        codec.releaseOutputBuffer(outIdx, render)
-                        if (render) {
-                            lastRenderedPtsMs = ptsMs
-                            forceRenderNext = false
+                            val render = forceRenderNext || diffMs > -200L || lastRenderedPtsMs < 0L
+                            dec.releaseOutputBuffer(outIdx, render)
+                            if (render) {
+                                lastRenderedPtsMs = ptsMs
+                                forceRenderNext = false
+                                seekStartedWallMs = 0L
+                            }
+                        }
+                    } catch (_: Throwable) {
+                        // Recover cleanly from any transient codec error instead of exiting to a black screen.
+                        val recoverAt = getPositionMs().coerceAtLeast(0L)
+                        try { dec.stop() } catch (_: Throwable) {}
+                        try { dec.release() } catch (_: Throwable) {}
+                        try { ex.release() } catch (_: Throwable) {}
+                        val reopened = openExtractorAndCodec(path, surface, recoverAt)
+                        if (reopened != null) {
+                            extractor = reopened.first
+                            codec = reopened.second
+                            sawInputEos = false
+                            sawOutputEos = false
+                            forceRenderNext = true
+                            seekStartedWallMs = System.currentTimeMillis()
+                        } else {
+                            Thread.sleep(30)
                         }
                     }
                 }
-            } catch (_: Throwable) {
-                // Keep surface active until explicitly stopped so transient errors don't flash black.
             } finally {
-                try {
-                    codec?.stop()
-                } catch (_: Throwable) {
-                }
-                try {
-                    codec?.release()
-                } catch (_: Throwable) {
-                }
-                try {
-                    extractor?.release()
-                } catch (_: Throwable) {
-                }
+                try { codec?.stop() } catch (_: Throwable) {}
+                try { codec?.release() } catch (_: Throwable) {}
+                try { extractor?.release() } catch (_: Throwable) {}
                 running.set(false)
             }
         }
