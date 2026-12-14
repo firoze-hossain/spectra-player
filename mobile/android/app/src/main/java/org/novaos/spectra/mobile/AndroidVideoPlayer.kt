@@ -8,6 +8,7 @@ import android.view.Surface
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.concurrent.thread
+import kotlin.math.abs
 
 /**
  * Hardware-accelerated Android video decoder powered by `MediaExtractor` + `MediaCodec`.
