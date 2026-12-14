@@ -103,6 +103,27 @@ make wm-test                # Runs NovaOS Window Manager desktop & WmPlayerApp t
 
 ---
 
+## 🗑️ Uninstalling Spectra
+
+- **Ubuntu / Debian (`.deb`):**
+  *(Note: Ubuntu's App Center disables the Uninstall button on local `.deb` previews — use Terminal, GNOME Software, or Synaptic.)*
+  ```bash
+  sudo apt remove spectra-player
+  # Optional user data & local updater binary cleanup:
+  rm -rf ~/.local/share/spectra ~/.local/bin/spectra ~/.local/share/applications/spectra-player.desktop
+  ```
+- **Fedora / RHEL / openSUSE (`.rpm`):**
+  ```bash
+  sudo dnf remove spectra-player
+  ```
+- **macOS (`.dmg` / `.pkg`):** Drag **Spectra.app** from `/Applications` to the **Trash**.
+  *(Optional cleanup: `rm -rf ~/Library/Application\ Support/Spectra`)*
+- **Windows (`.exe` / `.msi`):** **Settings → Apps → Installed apps → Spectra Media Studio → Uninstall**.
+- **Android (`.apk`):** Long-press **Spectra Player** → **Uninstall**.
+- **iOS:** Long-press the app icon → **Remove App → Delete App**.
+
+---
+
 ## 📄 License
 
 Licensed under the MIT License — see [LICENSE](LICENSE) for details.

@@ -5,7 +5,7 @@ edition.workspace = true
 authors.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "Spectra standalone desktop media studio & player for Linux, macOS, Windows, and NovaOS."
+description = "Cross-platform 4K/8K media player with EQ, FFT visualizer & subtitles."
 
 [[bin]]
 name = "spectra"
@@ -39,7 +39,12 @@ name = "spectra-player"
 maintainer = "Md. Firoze Hossain <firoze.hossain@outlook.com>"
 copyright = "2026, Md. Firoze Hossain"
 license-file = ["../../README.md", "0"]
-extended-description = "Spectra Media Studio: Cross-platform VLC-class 4K/8K media player, 10-band EQ, 32-band FFT spectrum, and subtitle studio."
+extended-description = """Spectra Media Studio is a fast, self-contained VLC-class 4K/8K media player
+ with bundled FFmpeg/FFprobe codecs, a 10-band biquad EQ, 32-band FFT spectrum
+ visualizer, and SRT/VTT/ASS/SUB subtitle support.
+ .
+ Platforms: Linux, macOS, Windows, Android, iOS, and NovaOS.
+ License: MIT (https://github.com/firoze-hossain/spectra-player)"""
 section = "video"
 priority = "optional"
 assets = [
