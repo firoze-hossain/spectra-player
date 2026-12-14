@@ -3,12 +3,14 @@ package org.novaos.spectra.mobile
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.content.pm.ActivityInfo
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.PixelFormat
 import android.graphics.PorterDuff
 import android.graphics.Rect
+import android.graphics.drawable.GradientDrawable
 import android.media.AudioAttributes
 import android.media.AudioFormat
 import android.media.AudioTrack
@@ -21,8 +23,10 @@ import android.view.Gravity
 import android.view.MotionEvent
 import android.view.SurfaceHolder
 import android.view.SurfaceView
+import android.view.View
 import android.view.WindowManager
 import android.widget.FrameLayout
+import android.widget.TextView
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.view.ViewCompat
@@ -46,8 +50,75 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
     private lateinit var rootContainer: FrameLayout
     private lateinit var surfaceView: SurfaceView
     private lateinit var videoSurfaceView: SurfaceView
+    private lateinit var lockButton: TextView
     private lateinit var videoPlayer: AndroidVideoPlayer
     private val rendering = AtomicBoolean(false)
+
+    // VLC-style screen lock state: freezes rotation and blocks all touches except volume swipe + unlock button.
+    @Volatile
+    private var isScreenLocked: Boolean = false
+    private val hideLockRunnable = Runnable {
+        if (isScreenLocked && ::lockButton.isInitialized) {
+            lockButton.animate().alpha(0.28f).setDuration(250).start()
+        }
+    }
+
+    private fun updateLockButtonStyle() {
+        val density = resources.displayMetrics.density
+        val bg = GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            cornerRadius = 18f * density
+            setColor(
+                if (isScreenLocked) android.graphics.Color.argb(225, 14, 165, 233)
+                else android.graphics.Color.argb(165, 15, 23, 42)
+            )
+            setStroke(
+                (1.5f * density).toInt().coerceAtLeast(1),
+                if (isScreenLocked) android.graphics.Color.argb(255, 224, 242, 254)
+                else android.graphics.Color.argb(160, 56, 189, 248)
+            )
+        }
+        lockButton.background = bg
+        lockButton.text = if (isScreenLocked) "UNLOCK" else "LOCK"
+        lockButton.setTextColor(
+            if (isScreenLocked) android.graphics.Color.rgb(15, 23, 42)
+            else android.graphics.Color.WHITE
+        )
+        lockButton.alpha = 1.0f
+    }
+
+    private fun setScreenLocked(locked: Boolean) {
+        isScreenLocked = locked
+        if (locked) {
+            // Freeze current orientation (portrait stays portrait, landscape stays landscape).
+            requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_LOCKED
+            if (handle != 0L) {
+                native.showOsd(handle, "Screen Locked — Only Volume Active")
+            }
+            lockButton.removeCallbacks(hideLockRunnable)
+            lockButton.postDelayed(hideLockRunnable, 3000L)
+        } else {
+            // Restore automatic rotation.
+            requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR
+            if (handle != 0L) {
+                native.showOsd(handle, "Screen Unlocked")
+            }
+            lockButton.removeCallbacks(hideLockRunnable)
+        }
+        if (::lockButton.isInitialized) {
+            updateLockButtonStyle()
+        }
+    }
+
+    private fun flashLockButton() {
+        if (!::lockButton.isInitialized) return
+        lockButton.animate().cancel()
+        lockButton.alpha = 1.0f
+        lockButton.removeCallbacks(hideLockRunnable)
+        if (isScreenLocked) {
+            lockButton.postDelayed(hideLockRunnable, 2500L)
+        }
+    }
 
     @Volatile
     private var videoAspectW: Int = 16
@@ -241,6 +312,33 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
                 FrameLayout.LayoutParams.MATCH_PARENT
             )
         )
+        // Floating VLC-style Lock/Unlock pill button on the left edge (always reachable,
+        // stays active even when screen lock blocks all other touches and rotation).
+        val density = resources.displayMetrics.density
+        lockButton = TextView(this).apply {
+            textSize = 11f
+            setPadding(
+                (11f * density).toInt(),
+                (7f * density).toInt(),
+                (11f * density).toInt(),
+                (7f * density).toInt()
+            )
+            isAllCaps = true
+            elevation = 16f * density
+            visibility = View.GONE
+            setOnClickListener {
+                setScreenLocked(!isScreenLocked)
+            }
+        }
+        updateLockButtonStyle()
+        val lockLp = FrameLayout.LayoutParams(
+            FrameLayout.LayoutParams.WRAP_CONTENT,
+            FrameLayout.LayoutParams.WRAP_CONTENT,
+            Gravity.START or Gravity.CENTER_VERTICAL
+        ).apply {
+            marginStart = (10f * density).toInt()
+        }
+        root.addView(lockButton, lockLp)
         // Respect Android 15 edge-to-edge status bar, navigation bar, and display cutout insets
         // in both portrait and landscape so system chrome never overlaps Spectra's UI.
         ViewCompat.setOnApplyWindowInsetsListener(root) { view, insets ->
@@ -274,6 +372,9 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
     }
 
     override fun onDestroy() {
+        if (isScreenLocked) {
+            requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR
+        }
         videoPlayer.stop()
         stopRenderLoop()
         stopAudioLoop()
@@ -316,6 +417,40 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
         val now = SystemClock.elapsedRealtime()
         val isMediaPlaying = native.getState(handle) != 0
 
+        // VLC-style Lock Mode: ONLY right-side vertical volume swipe is allowed.
+        // All taps, menus, seekbar, horizontal seek swipes, double-taps, and orientation changes are blocked.
+        if (isScreenLocked) {
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    downX = event.x
+                    downY = event.y
+                    gestureMode = GESTURE_NONE
+                    gestureStartVol = native.getVolume(handle)
+                    flashLockButton()
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    val dx = event.x - downX
+                    val dy = event.y - downY
+                    val threshold = 16f * resources.displayMetrics.density
+                    if (gestureMode == GESTURE_NONE && abs(dy) > threshold && abs(dy) > abs(dx) &&
+                        downX > surfaceWidth * 0.5f
+                    ) {
+                        gestureMode = GESTURE_VOLUME
+                    }
+                    if (gestureMode == GESTURE_VOLUME) {
+                        val delta = -(dy / (surfaceHeight * 0.65f)) * 2.0f
+                        val newVol = (gestureStartVol + delta).coerceIn(0.0f, 2.0f)
+                        native.setVolume(handle, newVol)
+                        native.showOsd(handle, "Volume: ${(newVol * 100).toInt()}%")
+                    }
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    gestureMode = GESTURE_NONE
+                }
+            }
+            return true
+        }
+
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 downX = event.x
@@ -329,6 +464,10 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
                 gestureStartPosMs = native.getPositionMs(handle)
                 if (!inVideoCanvas) {
                     native.onTouchDown(handle, lx, ly, rw, rh)
+                    val immediatePos = native.getPositionMs(handle)
+                    if (abs(immediatePos - gestureStartPosMs) > 250L) {
+                        videoPlayer.seekTo(immediatePos)
+                    }
                     drainCommands()
                 }
             }
@@ -502,6 +641,20 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
 
                 native.renderFrame(handle, deltaMs, w, h, pixelBuf)
                 drainCommands()
+
+                // Show floating LOCK button automatically while media is playing/paused.
+                val playingOrPaused = native.getState(handle) != 0
+                if (::lockButton.isInitialized) {
+                    val desired = if (playingOrPaused) View.VISIBLE else View.GONE
+                    if (lockButton.visibility != desired) {
+                        runOnUiThread {
+                            lockButton.visibility = desired
+                            if (!playingOrPaused && isScreenLocked) {
+                                setScreenLocked(false)
+                            }
+                        }
+                    }
+                }
 
                 val bmp = bitmap ?: continue
                 bmp.setPixels(pixelBuf, 0, w, 0, 0, w, h)

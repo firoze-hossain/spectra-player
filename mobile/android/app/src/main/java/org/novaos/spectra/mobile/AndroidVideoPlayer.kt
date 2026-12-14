@@ -276,6 +276,8 @@ class AndroidVideoPlayer(
                 // When catching up after an explicit seek from an earlier keyframe, decode fast
                 // until `ptsMs >= catchUpTargetMs` without ever re-seeking in a loop!
                 var catchUpTargetMs = -1L
+                // After flush(), drop any leading non-SYNC packets to prevent scattered/smeared frames.
+                var waitForSyncPacket = false
 
                 while (running.get()) {
                     // Always keep real EOF-scanned duration synced into Rust.
@@ -288,9 +290,10 @@ class AndroidVideoPlayer(
                     if (explicitSeek >= 0L) {
                         var flushedOk = false
                         try {
-                            extractor?.seekTo(explicitSeek * 1000L, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
+                            // Prefer CLOSEST_SYNC for cleaner jump distance with less catch-up smear.
+                            extractor?.seekTo(explicitSeek * 1000L, MediaExtractor.SEEK_TO_CLOSEST_SYNC)
                             if ((extractor?.sampleTime ?: -1L) < 0L) {
-                                extractor?.seekTo(explicitSeek * 1000L, MediaExtractor.SEEK_TO_CLOSEST_SYNC)
+                                extractor?.seekTo(explicitSeek * 1000L, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
                             }
                             if ((extractor?.sampleTime ?: -1L) >= 0L) {
                                 codec?.flush()
@@ -312,6 +315,7 @@ class AndroidVideoPlayer(
                         sawInputEos = false
                         sawOutputEos = false
                         forceRenderNext = true
+                        waitForSyncPacket = true
                         catchUpTargetMs = explicitSeek
                     }
 
@@ -334,6 +338,18 @@ class AndroidVideoPlayer(
 
                     try {
                         if (!sawInputEos) {
+                            if (waitForSyncPacket) {
+                                // Skip non-keyframe P/B packets after seek+flush so the decoder never
+                                // produces scattered/macroblock-smeared video frames.
+                                var skipped = 0
+                                while (skipped < 240 && ex.sampleTime >= 0L &&
+                                    (ex.sampleFlags and MediaExtractor.SAMPLE_FLAG_SYNC) == 0
+                                ) {
+                                    if (!ex.advance()) break
+                                    skipped++
+                                }
+                                waitForSyncPacket = false
+                            }
                             val inIdx = dec.dequeueInputBuffer(5_000)
                             if (inIdx >= 0) {
                                 val inBuf = dec.getInputBuffer(inIdx)
@@ -346,7 +362,12 @@ class AndroidVideoPlayer(
                                         sawInputEos = true
                                     } else {
                                         val ptsUs = ex.sampleTime
-                                        dec.queueInputBuffer(inIdx, 0, sampleSize, ptsUs, 0)
+                                        val flags = if ((ex.sampleFlags and MediaExtractor.SAMPLE_FLAG_SYNC) != 0) {
+                                            MediaCodec.BUFFER_FLAG_KEY_FRAME
+                                        } else {
+                                            0
+                                        }
+                                        dec.queueInputBuffer(inIdx, 0, sampleSize, ptsUs, flags)
                                         ex.advance()
                                     }
                                 }
@@ -371,12 +392,15 @@ class AndroidVideoPlayer(
                             // quickly until we reach the requested position (rendering the first
                             // keyframe right away so the screen is NEVER black while catching up!).
                             if (catchUpTargetMs >= 0L) {
-                                if (forceRenderNext) {
+                                // Only display once we reach near the target timestamp (or first keyframe
+                                // if already past/close), avoiding stale scattered jump-frames.
+                                if (ptsMs >= catchUpTargetMs - 180L || abs(ptsMs - catchUpTargetMs) < 350L) {
                                     dec.releaseOutputBuffer(outIdx, true)
                                     forceRenderNext = false
-                                } else if (ptsMs >= catchUpTargetMs - 150L) {
-                                    dec.releaseOutputBuffer(outIdx, true)
                                     catchUpTargetMs = -1L
+                                } else if (forceRenderNext && ptsMs >= catchUpTargetMs - 1500L) {
+                                    dec.releaseOutputBuffer(outIdx, true)
+                                    forceRenderNext = false
                                 } else {
                                     dec.releaseOutputBuffer(outIdx, false)
                                 }
