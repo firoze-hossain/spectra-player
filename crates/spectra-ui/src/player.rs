@@ -209,6 +209,9 @@ impl SpectraPlayerView {
 
         let is_idle = !self.engine.metadata.is_live_file;
         let is_audio_only = self.engine.metadata.format.is_audio_only();
+        if is_idle {
+            self.show_controls = true;
+        }
 
         // 1. Render Idle Standby Canvas, Video Canvas, or Audio Studio
         self.idle_areas = None;

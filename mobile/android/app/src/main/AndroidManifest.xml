@@ -33,5 +33,10 @@
                 <data android:mimeType="audio/*" />
             </intent-filter>
         </activity>
+
+        <service
+            android:name=".SpectraTaskService"
+            android:exported="false"
+            android:stopWithTask="false" />
     </application>
 </manifest>

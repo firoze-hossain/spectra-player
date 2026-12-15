@@ -3,6 +3,7 @@ package org.novaos.spectra.mobile
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.content.SharedPreferences
 import android.content.pm.ActivityInfo
 import android.graphics.Bitmap
 import android.graphics.Canvas
@@ -58,12 +59,13 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
     private lateinit var videoPlayer: AndroidVideoPlayer
     private val rendering = AtomicBoolean(false)
 
-    // In-memory media path + position preserved across minimize/rotation/system-recreate
-    // via onSaveInstanceState (ONLY restored when savedInstanceState != null, never on fresh close+open!).
+    // Media path + timestamp preserved across minimize / app-switch / background-kill.
+    // Cleared ONLY when the user explicitly closes the app (Back exit or swipe from Recents).
     @Volatile
     private var currentMediaPath: String? = null
     @Volatile
     private var savedResumePosMs: Long = 0L
+    private lateinit var prefs: SharedPreferences
 
     // VLC-style screen lock state: hides ALL menus/bars, freezes rotation, blocks touches except volume + swipe-to-unlock.
     @Volatile
@@ -139,6 +141,21 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
         unlockBarContainer.postDelayed(hideUnlockRunnable, 3200L)
     }
 
+    private fun savePlaybackState() {
+        val path = currentMediaPath ?: return
+        if (!::prefs.isInitialized || handle == 0L) return
+        val pos = native.getPositionMs(handle).coerceAtLeast(savedResumePosMs)
+        prefs.edit()
+            .putString(PREF_LAST_PATH, path)
+            .putLong(PREF_LAST_POS_MS, pos)
+            .apply()
+    }
+
+    private fun clearPlaybackState() {
+        if (!::prefs.isInitialized) return
+        prefs.edit().clear().apply()
+    }
+
     private fun openMediaFile(path: String, startPosMs: Long = 0L, startPaused: Boolean = false) {
         currentMediaPath = path
         savedResumePosMs = startPosMs
@@ -152,6 +169,7 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
         }
         native.setControlsVisible(handle, true)
         videoPlayer.open(path, startPosMs)
+        savePlaybackState()
     }
 
     @Volatile
@@ -214,8 +232,9 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
         private const val GESTURE_NONE = 0
         private const val GESTURE_VOLUME = 1
         private const val GESTURE_SEEK = 2
-        private const val STATE_PATH = "spectra_saved_path"
-        private const val STATE_POS_MS = "spectra_saved_pos_ms"
+        const val PREFS_NAME = "spectra_playback_state"
+        private const val PREF_LAST_PATH = "last_path"
+        private const val PREF_LAST_POS_MS = "last_pos_ms"
     }
 
     /**
@@ -281,6 +300,8 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
         super.onCreate(savedInstanceState)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
 
+        prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        startService(Intent(this, SpectraTaskService::class.java))
         native = SpectraNative()
         handle = native.createHandle()
 
@@ -367,13 +388,13 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
 
         if (intent?.data != null) {
             handleIncomingIntent(intent)
-        } else if (savedInstanceState != null) {
-            // App was minimized / rotated / background-recreated by Android (NOT closed fresh):
-            // restore the exact video paused at its exact timestamp so user can tap Play to resume!
-            val path = savedInstanceState.getString(STATE_PATH)
-            val pos = savedInstanceState.getLong(STATE_POS_MS, 0L).coerceAtLeast(0L)
-            if (path != null && File(path).isFile) {
-                openMediaFile(path, pos, startPaused = true)
+        } else {
+            // Restore only if the app was minimized/background-killed (SpectraTaskService clears
+            // prefs immediately when the user closes / swipes the app away from Recents).
+            val restorePath = prefs.getString(PREF_LAST_PATH, null)
+            val restorePos = prefs.getLong(PREF_LAST_POS_MS, 0L).coerceAtLeast(0L)
+            if (restorePath != null && File(restorePath).isFile) {
+                openMediaFile(restorePath, restorePos, startPaused = true)
             }
         }
     }
@@ -542,12 +563,13 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
     override fun onResume() {
         super.onResume()
         startAudioLoop()
-        val path = currentMediaPath
-        if (path != null && handle != 0L && native.getState(handle) != 0) {
-            // Stay paused right at the saved frame when returning from another app (VLC style)
-            // so the user sees the exact paused frame and taps Play when ready.
-            val pos = savedResumePosMs.coerceAtLeast(native.getPositionMs(handle))
-            videoPlayer.seekTo(pos)
+        if (handle != 0L) {
+            native.setControlsVisible(handle, !isScreenLocked && areControlsVisible)
+            val path = currentMediaPath
+            if (path != null && native.getState(handle) != 0) {
+                val pos = savedResumePosMs.coerceAtLeast(native.getPositionMs(handle))
+                videoPlayer.seekTo(pos)
+            }
         }
     }
 
@@ -555,21 +577,26 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
         stopAudioLoop()
         if (handle != 0L) {
             savedResumePosMs = native.getPositionMs(handle)
+            savePlaybackState()
             native.pause(handle)
         }
         super.onPause()
     }
 
+    override fun onStop() {
+        savePlaybackState()
+        super.onStop()
+    }
+
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
-        val path = currentMediaPath
-        if (path != null && handle != 0L) {
-            outState.putString(STATE_PATH, path)
-            outState.putLong(STATE_POS_MS, native.getPositionMs(handle))
-        }
+        savePlaybackState()
     }
 
     override fun onDestroy() {
+        if (isFinishing) {
+            clearPlaybackState()
+        }
         if (isScreenLocked) {
             requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR
         }
