@@ -556,6 +556,30 @@ pub extern "system" fn Java_org_novaos_spectra_mobile_SpectraNative_setExternalV
 }
 
 #[no_mangle]
+pub extern "system" fn Java_org_novaos_spectra_mobile_SpectraNative_setControlsVisible(
+    _env: JNIEnv,
+    _class: JClass,
+    handle: jlong,
+    visible: jboolean,
+) {
+    if handle != 0 {
+        unsafe {
+            if let Ok(mut view) = (*(handle as *mut MobilePlayerHandle)).view.lock() {
+                let show = visible == JNI_TRUE;
+                view.show_controls = show;
+                if !show {
+                    view.menubar_state.active_menu = None;
+                    view.show_effects = false;
+                    view.show_playlist = false;
+                    view.show_info = false;
+                    view.show_about = false;
+                }
+            }
+        }
+    }
+}
+
+#[no_mangle]
 pub extern "system" fn Java_org_novaos_spectra_mobile_SpectraNative_setDurationMs(
     _env: JNIEnv,
     _class: JClass,

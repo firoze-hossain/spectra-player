@@ -38,6 +38,7 @@ class SpectraNative {
     external fun showOsd(handle: Long, msg: String)
     external fun isFullscreen(handle: Long): Boolean
     external fun setExternalVideoSurface(handle: Long, active: Boolean)
+    external fun setControlsVisible(handle: Long, visible: Boolean)
     external fun setDurationMs(handle: Long, durationMs: Long)
     external fun getVolume(handle: Long): Float
     external fun seekRelative(handle: Long, deltaMs: Long)

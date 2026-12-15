@@ -38,19 +38,26 @@ class AndroidVideoPlayer(
     @Volatile
     private var cachedDurationMs: Long = 0L
 
+    // Preserved across minimize/surfaceDestroyed so returning to Spectra resumes at the exact frame.
+    @Volatile
+    private var resumePositionMs: Long = 0L
+
     fun setSurface(surface: Surface?) {
         targetSurface = surface
         val path = currentPath
         if (surface != null && surface.isValid && path != null && !running.get()) {
-            startDecoder(path, surface)
+            val pos = getPositionMs().coerceAtLeast(resumePositionMs)
+            startDecoder(path, surface, pos)
         } else if (surface == null) {
+            resumePositionMs = getPositionMs().coerceAtLeast(0L)
             stopWorker()
         }
     }
 
-    fun open(path: String) {
+    fun open(path: String, startPosMs: Long = 0L) {
         currentPath = path
         cachedDurationMs = 0L
+        resumePositionMs = startPosMs.coerceAtLeast(0L)
         pendingSeekMs.set(-1L)
         stopWorker()
 
@@ -63,7 +70,7 @@ class AndroidVideoPlayer(
 
         val surface = targetSurface
         if (surface != null && surface.isValid) {
-            startDecoder(path, surface)
+            startDecoder(path, surface, resumePositionMs)
         }
     }
 
@@ -255,13 +262,13 @@ class AndroidVideoPlayer(
         }
     }
 
-    private fun startDecoder(path: String, surface: Surface) {
+    private fun startDecoder(path: String, surface: Surface, startPosMs: Long = 0L) {
         if (running.getAndSet(true)) return
         worker = thread(name = "spectra-mediacodec", start = true) {
             var extractor: MediaExtractor? = null
             var codec: MediaCodec? = null
             try {
-                val initial = openExtractorAndCodec(path, surface, 0L)
+                val initial = openExtractorAndCodec(path, surface, startPosMs)
                 if (initial == null) {
                     onVideoActiveChanged(false)
                     return@thread
@@ -274,9 +281,9 @@ class AndroidVideoPlayer(
                 var sawInputEos = false
                 var sawOutputEos = false
                 var forceRenderNext = true
-                // When catching up after an explicit seek from an earlier keyframe, decode fast
-                // until `ptsMs >= catchUpTargetMs` without ever re-seeking in a loop!
-                var catchUpTargetMs = -1L
+                // When resuming or catching up after an explicit seek from an earlier keyframe,
+                // decode fast until `ptsMs >= catchUpTargetMs` without ever re-seeking in a loop!
+                var catchUpTargetMs = if (startPosMs > 0L) startPosMs else -1L
                 // After flush(), drop any leading non-SYNC packets to prevent scattered/smeared frames.
                 var waitForSyncPacket = false
 

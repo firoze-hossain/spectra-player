@@ -3,6 +3,7 @@ package org.novaos.spectra.mobile
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.content.SharedPreferences
 import android.content.pm.ActivityInfo
 import android.graphics.Bitmap
 import android.graphics.Canvas
@@ -10,6 +11,7 @@ import android.graphics.Paint
 import android.graphics.PixelFormat
 import android.graphics.PorterDuff
 import android.graphics.Rect
+import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.media.AudioAttributes
 import android.media.AudioFormat
@@ -26,6 +28,7 @@ import android.view.SurfaceView
 import android.view.View
 import android.view.WindowManager
 import android.widget.FrameLayout
+import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
@@ -50,74 +53,132 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
     private lateinit var rootContainer: FrameLayout
     private lateinit var surfaceView: SurfaceView
     private lateinit var videoSurfaceView: SurfaceView
-    private lateinit var lockButton: TextView
+    private lateinit var moreButton: TextView
+    private lateinit var moreMenuOverlay: FrameLayout
+    private lateinit var unlockBarContainer: FrameLayout
+    private lateinit var unlockThumb: TextView
     private lateinit var videoPlayer: AndroidVideoPlayer
     private val rendering = AtomicBoolean(false)
 
-    // VLC-style screen lock state: freezes rotation and blocks all touches except volume swipe + unlock button.
+    // Persisted media state so minimizing/switching apps never loses the active video or timestamp.
+    @Volatile
+    private var currentMediaPath: String? = null
+    private lateinit var prefs: SharedPreferences
+
+    // VLC-style screen lock state: hides ALL menus/bars, freezes rotation, blocks touches except volume + swipe-to-unlock.
     @Volatile
     private var isScreenLocked: Boolean = false
-    private val hideLockRunnable = Runnable {
-        if (isScreenLocked && ::lockButton.isInitialized) {
-            lockButton.animate().alpha(0.28f).setDuration(250).start()
+    @Volatile
+    private var areControlsVisible: Boolean = true
+    private var thumbDownRawX = 0f
+    private var thumbStartTx = 0f
+
+    private val hideUnlockRunnable = Runnable {
+        if (isScreenLocked && ::unlockBarContainer.isInitialized) {
+            unlockBarContainer.animate().alpha(0.0f).setDuration(260).withEndAction {
+                if (isScreenLocked) {
+                    unlockBarContainer.visibility = View.GONE
+                }
+            }.start()
         }
     }
 
-    private fun updateLockButtonStyle() {
-        val density = resources.displayMetrics.density
-        val bg = GradientDrawable().apply {
-            shape = GradientDrawable.RECTANGLE
-            cornerRadius = 18f * density
-            setColor(
-                if (isScreenLocked) android.graphics.Color.argb(225, 14, 165, 233)
-                else android.graphics.Color.argb(165, 15, 23, 42)
-            )
-            setStroke(
-                (1.5f * density).toInt().coerceAtLeast(1),
-                if (isScreenLocked) android.graphics.Color.argb(255, 224, 242, 254)
-                else android.graphics.Color.argb(160, 56, 189, 248)
-            )
+    private fun setSystemBarsHidden(hidden: Boolean) {
+        val controller = WindowCompat.getInsetsController(window, window.decorView)
+        if (hidden) {
+            controller.systemBarsBehavior =
+                WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            controller.hide(WindowInsetsCompat.Type.systemBars())
+        } else {
+            controller.show(WindowInsetsCompat.Type.systemBars())
         }
-        lockButton.background = bg
-        lockButton.text = if (isScreenLocked) "UNLOCK" else "LOCK"
-        lockButton.setTextColor(
-            if (isScreenLocked) android.graphics.Color.rgb(15, 23, 42)
-            else android.graphics.Color.WHITE
-        )
-        lockButton.alpha = 1.0f
     }
 
     private fun setScreenLocked(locked: Boolean) {
         isScreenLocked = locked
+        if (::moreMenuOverlay.isInitialized) {
+            moreMenuOverlay.visibility = View.GONE
+        }
         if (locked) {
-            // Freeze current orientation (portrait stays portrait, landscape stays landscape).
+            // True VLC Lock Mode: hide all menus/bars, hide system chrome, lock orientation.
             requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_LOCKED
             if (handle != 0L) {
+                native.setControlsVisible(handle, false)
                 native.showOsd(handle, "Screen Locked — Only Volume Active")
             }
-            lockButton.removeCallbacks(hideLockRunnable)
-            lockButton.postDelayed(hideLockRunnable, 3000L)
+            setSystemBarsHidden(true)
+            if (::moreButton.isInitialized) {
+                moreButton.visibility = View.GONE
+            }
+            showUnlockBarTemporarily()
         } else {
-            // Restore automatic rotation.
+            // Restore auto-rotation, menus, controls, and system bars.
             requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR
             if (handle != 0L) {
+                native.setControlsVisible(handle, areControlsVisible)
                 native.showOsd(handle, "Screen Unlocked")
             }
-            lockButton.removeCallbacks(hideLockRunnable)
-        }
-        if (::lockButton.isInitialized) {
-            updateLockButtonStyle()
+            setSystemBarsHidden(!areControlsVisible)
+            if (::unlockBarContainer.isInitialized) {
+                unlockBarContainer.removeCallbacks(hideUnlockRunnable)
+                unlockBarContainer.animate().cancel()
+                unlockBarContainer.visibility = View.GONE
+            }
+            if (::unlockThumb.isInitialized) {
+                unlockThumb.translationX = 0f
+            }
+            if (::moreButton.isInitialized && handle != 0L && native.getState(handle) != 0) {
+                moreButton.visibility = View.VISIBLE
+            }
         }
     }
 
-    private fun flashLockButton() {
-        if (!::lockButton.isInitialized) return
-        lockButton.animate().cancel()
-        lockButton.alpha = 1.0f
-        lockButton.removeCallbacks(hideLockRunnable)
-        if (isScreenLocked) {
-            lockButton.postDelayed(hideLockRunnable, 2500L)
+    private fun showUnlockBarTemporarily() {
+        if (!::unlockBarContainer.isInitialized) return
+        unlockBarContainer.animate().cancel()
+        unlockBarContainer.visibility = View.VISIBLE
+        unlockBarContainer.alpha = 1.0f
+        if (::unlockThumb.isInitialized) {
+            unlockThumb.translationX = 0f
         }
+        unlockBarContainer.removeCallbacks(hideUnlockRunnable)
+        unlockBarContainer.postDelayed(hideUnlockRunnable, 3200L)
+    }
+
+    private fun savePlaybackState() {
+        val path = currentMediaPath ?: return
+        if (!::prefs.isInitialized || handle == 0L) return
+        val pos = native.getPositionMs(handle)
+        prefs.edit()
+            .putString(PREF_LAST_PATH, path)
+            .putLong(PREF_LAST_POS_MS, pos)
+            .apply()
+    }
+
+    private fun restoreLastMediaIfPresent() {
+        if (!::prefs.isInitialized || handle == 0L) return
+        val savedPath = prefs.getString(PREF_LAST_PATH, null) ?: return
+        val savedPos = prefs.getLong(PREF_LAST_POS_MS, 0L).coerceAtLeast(0L)
+        if (!File(savedPath).isFile) return
+        currentMediaPath = savedPath
+        native.openPath(handle, savedPath)
+        if (savedPos > 0L) {
+            native.seek(handle, savedPos)
+        }
+        native.pause(handle)
+        videoPlayer.open(savedPath, savedPos)
+    }
+
+    private fun openMediaFile(path: String, startPosMs: Long = 0L) {
+        currentMediaPath = path
+        areControlsVisible = true
+        native.openPath(handle, path)
+        if (startPosMs > 0L) {
+            native.seek(handle, startPosMs)
+        }
+        native.setControlsVisible(handle, true)
+        videoPlayer.open(path, startPosMs)
+        savePlaybackState()
     }
 
     @Volatile
@@ -180,6 +241,9 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
         private const val GESTURE_NONE = 0
         private const val GESTURE_VOLUME = 1
         private const val GESTURE_SEEK = 2
+        private const val PREFS_NAME = "spectra_playback_state"
+        private const val PREF_LAST_PATH = "last_path"
+        private const val PREF_LAST_POS_MS = "last_pos_ms"
     }
 
     /**
@@ -204,8 +268,7 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
         registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
             uri ?: return@registerForActivityResult
             val cachedPath = copyUriToCache(uri) ?: return@registerForActivityResult
-            native.openPath(handle, cachedPath)
-            videoPlayer.open(cachedPath)
+            openMediaFile(cachedPath)
         }
 
     private val openMultipleLauncher =
@@ -213,8 +276,12 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
             if (uris.isEmpty()) return@registerForActivityResult
             val paths = uris.mapNotNull { copyUriToCache(it) }
             if (paths.isNotEmpty()) {
+                currentMediaPath = paths.first()
+                areControlsVisible = true
                 native.openMultiplePaths(handle, paths.toTypedArray())
+                native.setControlsVisible(handle, true)
                 videoPlayer.open(paths.first())
+                savePlaybackState()
             }
         }
 
@@ -243,6 +310,7 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
         super.onCreate(savedInstanceState)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
 
+        prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         native = SpectraNative()
         handle = native.createHandle()
 
@@ -312,33 +380,10 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
                 FrameLayout.LayoutParams.MATCH_PARENT
             )
         )
-        // Floating VLC-style Lock/Unlock pill button on the left edge (always reachable,
-        // stays active even when screen lock blocks all other touches and rotation).
-        val density = resources.displayMetrics.density
-        lockButton = TextView(this).apply {
-            textSize = 11f
-            setPadding(
-                (11f * density).toInt(),
-                (7f * density).toInt(),
-                (11f * density).toInt(),
-                (7f * density).toInt()
-            )
-            isAllCaps = true
-            elevation = 16f * density
-            visibility = View.GONE
-            setOnClickListener {
-                setScreenLocked(!isScreenLocked)
-            }
-        }
-        updateLockButtonStyle()
-        val lockLp = FrameLayout.LayoutParams(
-            FrameLayout.LayoutParams.WRAP_CONTENT,
-            FrameLayout.LayoutParams.WRAP_CONTENT,
-            Gravity.START or Gravity.CENTER_VERTICAL
-        ).apply {
-            marginStart = (10f * density).toInt()
-        }
-        root.addView(lockButton, lockLp)
+        // Sleek VLC-style overlays:
+        // 1) Compact "⋮" More button (opens dark side sheet with Lock screen & options)
+        // 2) VLC-style bottom-center "SWIPE TO UNLOCK" slider pill shown only while locked
+        buildVlcOverlays(root)
         // Respect Android 15 edge-to-edge status bar, navigation bar, and display cutout insets
         // in both portrait and landscape so system chrome never overlaps Spectra's UI.
         ViewCompat.setOnApplyWindowInsetsListener(root) { view, insets ->
@@ -350,7 +395,190 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
         }
         setContentView(root)
 
-        handleIncomingIntent(intent)
+        if (intent?.data != null) {
+            handleIncomingIntent(intent)
+        } else {
+            restoreLastMediaIfPresent()
+        }
+    }
+
+    private fun buildVlcOverlays(root: FrameLayout) {
+        val density = resources.displayMetrics.density
+        val dp = { v: Float -> (v * density).toInt() }
+
+        // 1. Compact translucent "⋮" More button (right edge, clean like VLC)
+        moreButton = TextView(this).apply {
+            text = "⋮"
+            textSize = 20f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(android.graphics.Color.WHITE)
+            gravity = Gravity.CENTER
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(android.graphics.Color.argb(175, 15, 23, 42))
+                setStroke(dp(1f).coerceAtLeast(1), android.graphics.Color.argb(130, 56, 189, 248))
+            }
+            elevation = dp(14f).toFloat()
+            visibility = View.GONE
+            setOnClickListener {
+                moreMenuOverlay.visibility = View.VISIBLE
+            }
+        }
+        val moreLp = FrameLayout.LayoutParams(dp(38f), dp(38f), Gravity.END or Gravity.CENTER_VERTICAL).apply {
+            marginEnd = dp(10f)
+        }
+        root.addView(moreButton, moreLp)
+
+        // 2. VLC-style dark right-side action sheet (Lock, Hide/Show menus, -10s, +10s)
+        moreMenuOverlay = FrameLayout(this).apply {
+            setBackgroundColor(android.graphics.Color.argb(95, 0, 0, 0))
+            elevation = dp(24f).toFloat()
+            visibility = View.GONE
+            setOnClickListener { visibility = View.GONE }
+        }
+        val sheet = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(14f), dp(18f), dp(14f), dp(18f))
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadii = floatArrayOf(
+                    dp(16f).toFloat(), dp(16f).toFloat(),
+                    0f, 0f,
+                    0f, 0f,
+                    dp(16f).toFloat(), dp(16f).toFloat()
+                )
+                setColor(android.graphics.Color.argb(242, 15, 23, 42))
+                setStroke(dp(1f).coerceAtLeast(1), android.graphics.Color.argb(120, 56, 189, 248))
+            }
+            isClickable = true
+        }
+        fun addSheetItem(label: String, onClick: () -> Unit) {
+            val row = TextView(this).apply {
+                text = label
+                textSize = 14f
+                setTextColor(android.graphics.Color.WHITE)
+                setPadding(dp(14f), dp(12f), dp(18f), dp(12f))
+                setOnClickListener {
+                    moreMenuOverlay.visibility = View.GONE
+                    onClick()
+                }
+            }
+            sheet.addView(row)
+        }
+        addSheetItem("🔒   Lock screen") {
+            setScreenLocked(true)
+        }
+        addSheetItem("⛶   Toggle menus") {
+            areControlsVisible = !areControlsVisible
+            if (handle != 0L) {
+                native.setControlsVisible(handle, areControlsVisible)
+            }
+            setSystemBarsHidden(!areControlsVisible)
+        }
+        addSheetItem("⏪   Jump back 10s") {
+            if (handle != 0L) {
+                native.seekRelative(handle, -10_000L)
+                videoPlayer.seekTo(native.getPositionMs(handle))
+            }
+        }
+        addSheetItem("⏩   Jump forward 10s") {
+            if (handle != 0L) {
+                native.seekRelative(handle, 10_000L)
+                videoPlayer.seekTo(native.getPositionMs(handle))
+            }
+        }
+        addSheetItem("✕   Close") {}
+
+        val sheetLp = FrameLayout.LayoutParams(
+            dp(220f),
+            FrameLayout.LayoutParams.WRAP_CONTENT,
+            Gravity.END or Gravity.CENTER_VERTICAL
+        )
+        moreMenuOverlay.addView(sheet, sheetLp)
+        root.addView(
+            moreMenuOverlay,
+            FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT
+            )
+        )
+
+        // 3. VLC-style bottom-center "SWIPE TO UNLOCK" slider pill (visible only while locked)
+        val pillW = dp(236f)
+        val pillH = dp(48f)
+        val thumbSize = dp(42f)
+        val maxSlide = (pillW - thumbSize - dp(6f)).toFloat()
+
+        unlockBarContainer = FrameLayout(this).apply {
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = pillH / 2f
+                setColor(android.graphics.Color.argb(215, 17, 24, 39))
+                setStroke(dp(1f).coerceAtLeast(1), android.graphics.Color.argb(120, 255, 255, 255))
+            }
+            elevation = dp(28f).toFloat()
+            visibility = View.GONE
+        }
+        val unlockLabel = TextView(this).apply {
+            text = "SWIPE TO UNLOCK"
+            textSize = 12f
+            letterSpacing = 0.08f
+            setTextColor(android.graphics.Color.argb(235, 255, 255, 255))
+            gravity = Gravity.CENTER
+            setPadding(thumbSize / 2, 0, dp(10f), 0)
+        }
+        unlockBarContainer.addView(
+            unlockLabel,
+            FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT
+            )
+        )
+
+        unlockThumb = TextView(this).apply {
+            text = "🔒"
+            textSize = 16f
+            gravity = Gravity.CENTER
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(android.graphics.Color.WHITE)
+            }
+            elevation = dp(4f).toFloat()
+            setOnTouchListener { v, ev ->
+                when (ev.actionMasked) {
+                    MotionEvent.ACTION_DOWN -> {
+                        thumbDownRawX = ev.rawX
+                        thumbStartTx = v.translationX
+                        unlockBarContainer.removeCallbacks(hideUnlockRunnable)
+                        true
+                    }
+                    MotionEvent.ACTION_MOVE -> {
+                        val dx = ev.rawX - thumbDownRawX
+                        v.translationX = (thumbStartTx + dx).coerceIn(0f, maxSlide)
+                        true
+                    }
+                    MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                        if (v.translationX >= maxSlide * 0.72f) {
+                            setScreenLocked(false)
+                        } else {
+                            v.animate().translationX(0f).setDuration(180).start()
+                            unlockBarContainer.postDelayed(hideUnlockRunnable, 3000L)
+                        }
+                        true
+                    }
+                    else -> false
+                }
+            }
+        }
+        val thumbLp = FrameLayout.LayoutParams(thumbSize, thumbSize, Gravity.START or Gravity.CENTER_VERTICAL).apply {
+            marginStart = dp(3f)
+        }
+        unlockBarContainer.addView(unlockThumb, thumbLp)
+
+        val unlockLp = FrameLayout.LayoutParams(pillW, pillH, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply {
+            bottomMargin = dp(26f)
+        }
+        root.addView(unlockBarContainer, unlockLp)
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -361,14 +589,25 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
     override fun onResume() {
         super.onResume()
         startAudioLoop()
+        val path = currentMediaPath
+        if (path != null && handle != 0L && native.getState(handle) != 0) {
+            val pos = native.getPositionMs(handle)
+            videoPlayer.seekTo(pos)
+        }
     }
 
     override fun onPause() {
+        savePlaybackState()
         stopAudioLoop()
         if (handle != 0L) {
             native.pause(handle)
         }
         super.onPause()
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        savePlaybackState()
+        super.onSaveInstanceState(outState)
     }
 
     override fun onDestroy() {
@@ -426,7 +665,7 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
                     downY = event.y
                     gestureMode = GESTURE_NONE
                     gestureStartVol = native.getVolume(handle)
-                    flashLockButton()
+                    showUnlockBarTemporarily()
                 }
                 MotionEvent.ACTION_MOVE -> {
                     val dx = event.x - downX
@@ -642,13 +881,13 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
                 native.renderFrame(handle, deltaMs, w, h, pixelBuf)
                 drainCommands()
 
-                // Show floating LOCK button automatically while media is playing/paused.
+                // Show compact "⋮" More button automatically while media is playing/paused and unlocked.
                 val playingOrPaused = native.getState(handle) != 0
-                if (::lockButton.isInitialized) {
-                    val desired = if (playingOrPaused) View.VISIBLE else View.GONE
-                    if (lockButton.visibility != desired) {
+                if (::moreButton.isInitialized) {
+                    val desired = if (playingOrPaused && !isScreenLocked) View.VISIBLE else View.GONE
+                    if (moreButton.visibility != desired) {
                         runOnUiThread {
-                            lockButton.visibility = desired
+                            moreButton.visibility = desired
                             if (!playingOrPaused && isScreenLocked) {
                                 setScreenLocked(false)
                             }
@@ -755,8 +994,7 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
     private fun handleIncomingIntent(intent: Intent?) {
         val uri = intent?.data ?: return
         val path = copyUriToCache(uri) ?: return
-        native.openPath(handle, path)
-        videoPlayer.open(path)
+        openMediaFile(path)
     }
 
     private fun copyUriToCache(uri: Uri): String? {
