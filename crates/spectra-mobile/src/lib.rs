@@ -221,6 +221,7 @@ pub fn command_to_code(cmd: UiCommand) -> c_int {
         UiCommand::InstallAppUpdate => 10,
         UiCommand::RestartAppNow => 11,
         UiCommand::QuitApp => 12,
+        UiCommand::OpenMobileMoreMenu => 13,
     }
 }
 

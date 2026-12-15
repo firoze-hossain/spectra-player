@@ -23,6 +23,7 @@ class SpectraNative {
         const val CMD_INSTALL_UPDATE = 10
         const val CMD_RESTART_APP = 11
         const val CMD_QUIT_APP = 12
+        const val CMD_OPEN_MORE_MENU = 13
     }
 
     external fun createHandle(): Long

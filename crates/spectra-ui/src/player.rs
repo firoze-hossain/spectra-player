@@ -37,6 +37,7 @@ pub enum UiCommand {
     InstallAppUpdate,
     RestartAppNow,
     QuitApp,
+    OpenMobileMoreMenu,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -369,6 +370,7 @@ impl SpectraPlayerView {
                 self.engine.playlist.is_shuffled,
                 self.engine.ab_loop,
                 self.hover_pos,
+                self.external_video_surface,
             );
             self.bottom_areas = Some(btm);
         } else {
@@ -1217,6 +1219,10 @@ impl SpectraPlayerView {
             }
             if btm.snap_btn.contains(px, py) {
                 self.pending_commands.push(UiCommand::TakeSnapshot);
+                return true;
+            }
+            if btm.more_btn.contains(px, py) {
+                self.pending_commands.push(UiCommand::OpenMobileMoreMenu);
                 return true;
             }
             if btm.step_back_btn.contains(px, py) {

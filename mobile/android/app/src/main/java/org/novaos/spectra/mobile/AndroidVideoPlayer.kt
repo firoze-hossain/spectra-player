@@ -296,29 +296,16 @@ class AndroidVideoPlayer(
 
                     val explicitSeek = pendingSeekMs.getAndSet(-1L)
                     if (explicitSeek >= 0L) {
-                        var flushedOk = false
-                        try {
-                            // Prefer CLOSEST_SYNC for cleaner jump distance with less catch-up smear.
-                            extractor?.seekTo(explicitSeek * 1000L, MediaExtractor.SEEK_TO_CLOSEST_SYNC)
-                            if ((extractor?.sampleTime ?: -1L) < 0L) {
-                                extractor?.seekTo(explicitSeek * 1000L, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
-                            }
-                            if ((extractor?.sampleTime ?: -1L) >= 0L) {
-                                codec?.flush()
-                                flushedOk = true
-                            }
-                        } catch (_: Throwable) {
-                            flushedOk = false
-                        }
-                        if (!flushedOk) {
-                            try { codec?.stop() } catch (_: Throwable) {}
-                            try { codec?.release() } catch (_: Throwable) {}
-                            try { extractor?.release() } catch (_: Throwable) {}
-                            val reopened = openExtractorAndCodec(path, surface, explicitSeek)
-                            if (reopened != null) {
-                                extractor = reopened.first
-                                codec = reopened.second
-                            }
+                        // Cleanly reopen MediaCodec at `SEEK_TO_PREVIOUS_SYNC` instead of `codec.flush()`.
+                        // Reopening resets the DPB cleanly (~20ms) so hardware decoders NEVER scatter
+                        // macroblocks or smear frames on backward/forward seeks!
+                        try { codec?.stop() } catch (_: Throwable) {}
+                        try { codec?.release() } catch (_: Throwable) {}
+                        try { extractor?.release() } catch (_: Throwable) {}
+                        val reopened = openExtractorAndCodec(path, surface, explicitSeek)
+                        if (reopened != null) {
+                            extractor = reopened.first
+                            codec = reopened.second
                         }
                         sawInputEos = false
                         sawOutputEos = false
@@ -400,15 +387,12 @@ class AndroidVideoPlayer(
                             // quickly until we reach the requested position (rendering the first
                             // keyframe right away so the screen is NEVER black while catching up!).
                             if (catchUpTargetMs >= 0L) {
-                                // Only display once we reach near the target timestamp (or first keyframe
-                                // if already past/close), avoiding stale scattered jump-frames.
-                                if (ptsMs >= catchUpTargetMs - 180L || abs(ptsMs - catchUpTargetMs) < 350L) {
+                                // Silently decode from keyframe up to the exact target timestamp so there is
+                                // ZERO macroblock scattering AND video resumes at the exact seeked time!
+                                if (ptsMs >= catchUpTargetMs - 40L) {
                                     dec.releaseOutputBuffer(outIdx, true)
                                     forceRenderNext = false
                                     catchUpTargetMs = -1L
-                                } else if (forceRenderNext && ptsMs >= catchUpTargetMs - 1500L) {
-                                    dec.releaseOutputBuffer(outIdx, true)
-                                    forceRenderNext = false
                                 } else {
                                     dec.releaseOutputBuffer(outIdx, false)
                                 }

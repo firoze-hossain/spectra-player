@@ -461,6 +461,7 @@ impl SpectraDesktopApp {
                 UiCommand::QuitApp => {
                     event_loop.exit();
                 }
+                UiCommand::OpenMobileMoreMenu => {}
             }
         }
     }

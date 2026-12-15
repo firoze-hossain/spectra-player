@@ -52,16 +52,18 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
     private lateinit var rootContainer: FrameLayout
     private lateinit var surfaceView: SurfaceView
     private lateinit var videoSurfaceView: SurfaceView
-    private lateinit var moreButton: TextView
     private lateinit var moreMenuOverlay: FrameLayout
     private lateinit var unlockBarContainer: FrameLayout
     private lateinit var unlockThumb: TextView
     private lateinit var videoPlayer: AndroidVideoPlayer
     private val rendering = AtomicBoolean(false)
 
-    // In-memory media path preserved only while the app is minimized / alive (NOT across full app close).
+    // In-memory media path + position preserved across minimize/rotation/system-recreate
+    // via onSaveInstanceState (ONLY restored when savedInstanceState != null, never on fresh close+open!).
     @Volatile
     private var currentMediaPath: String? = null
+    @Volatile
+    private var savedResumePosMs: Long = 0L
 
     // VLC-style screen lock state: hides ALL menus/bars, freezes rotation, blocks touches except volume + swipe-to-unlock.
     @Volatile
@@ -105,9 +107,6 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
                 native.showOsd(handle, "Screen Locked — Only Volume Active")
             }
             setSystemBarsHidden(true)
-            if (::moreButton.isInitialized) {
-                moreButton.visibility = View.GONE
-            }
             showUnlockBarTemporarily()
         } else {
             // Restore auto-rotation, menus, controls, and system bars.
@@ -125,9 +124,6 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
             if (::unlockThumb.isInitialized) {
                 unlockThumb.translationX = 0f
             }
-            if (::moreButton.isInitialized && handle != 0L && native.getState(handle) != 0) {
-                moreButton.visibility = View.VISIBLE
-            }
         }
     }
 
@@ -143,12 +139,16 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
         unlockBarContainer.postDelayed(hideUnlockRunnable, 3200L)
     }
 
-    private fun openMediaFile(path: String, startPosMs: Long = 0L) {
+    private fun openMediaFile(path: String, startPosMs: Long = 0L, startPaused: Boolean = false) {
         currentMediaPath = path
+        savedResumePosMs = startPosMs
         areControlsVisible = true
         native.openPath(handle, path)
         if (startPosMs > 0L) {
             native.seek(handle, startPosMs)
+        }
+        if (startPaused) {
+            native.pause(handle)
         }
         native.setControlsVisible(handle, true)
         videoPlayer.open(path, startPosMs)
@@ -214,6 +214,8 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
         private const val GESTURE_NONE = 0
         private const val GESTURE_VOLUME = 1
         private const val GESTURE_SEEK = 2
+        private const val STATE_PATH = "spectra_saved_path"
+        private const val STATE_POS_MS = "spectra_saved_pos_ms"
     }
 
     /**
@@ -365,6 +367,14 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
 
         if (intent?.data != null) {
             handleIncomingIntent(intent)
+        } else if (savedInstanceState != null) {
+            // App was minimized / rotated / background-recreated by Android (NOT closed fresh):
+            // restore the exact video paused at its exact timestamp so user can tap Play to resume!
+            val path = savedInstanceState.getString(STATE_PATH)
+            val pos = savedInstanceState.getLong(STATE_POS_MS, 0L).coerceAtLeast(0L)
+            if (path != null && File(path).isFile) {
+                openMediaFile(path, pos, startPaused = true)
+            }
         }
     }
 
@@ -372,30 +382,7 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
         val density = resources.displayMetrics.density
         val dp = { v: Float -> (v * density).toInt() }
 
-        // 1. Compact translucent "⋮" More button (right edge, clean like VLC)
-        moreButton = TextView(this).apply {
-            text = "⋮"
-            textSize = 20f
-            setTypeface(null, Typeface.BOLD)
-            setTextColor(android.graphics.Color.WHITE)
-            gravity = Gravity.CENTER
-            background = GradientDrawable().apply {
-                shape = GradientDrawable.OVAL
-                setColor(android.graphics.Color.argb(175, 15, 23, 42))
-                setStroke(dp(1f).coerceAtLeast(1), android.graphics.Color.argb(130, 56, 189, 248))
-            }
-            elevation = dp(14f).toFloat()
-            visibility = View.GONE
-            setOnClickListener {
-                moreMenuOverlay.visibility = View.VISIBLE
-            }
-        }
-        val moreLp = FrameLayout.LayoutParams(dp(38f), dp(38f), Gravity.END or Gravity.CENTER_VERTICAL).apply {
-            marginEnd = dp(10f)
-        }
-        root.addView(moreButton, moreLp)
-
-        // 2. VLC-style dark right-side action sheet (Lock, Hide/Show menus, -10s, +10s)
+        // 1. VLC-style dark right-side action sheet (opened from native "..." button beside CAM)
         moreMenuOverlay = FrameLayout(this).apply {
             setBackgroundColor(android.graphics.Color.argb(95, 0, 0, 0))
             elevation = dp(24f).toFloat()
@@ -557,7 +544,9 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
         startAudioLoop()
         val path = currentMediaPath
         if (path != null && handle != 0L && native.getState(handle) != 0) {
-            val pos = native.getPositionMs(handle)
+            // Stay paused right at the saved frame when returning from another app (VLC style)
+            // so the user sees the exact paused frame and taps Play when ready.
+            val pos = savedResumePosMs.coerceAtLeast(native.getPositionMs(handle))
             videoPlayer.seekTo(pos)
         }
     }
@@ -565,9 +554,19 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
     override fun onPause() {
         stopAudioLoop()
         if (handle != 0L) {
+            savedResumePosMs = native.getPositionMs(handle)
             native.pause(handle)
         }
         super.onPause()
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        val path = currentMediaPath
+        if (path != null && handle != 0L) {
+            outState.putString(STATE_PATH, path)
+            outState.putLong(STATE_POS_MS, native.getPositionMs(handle))
+        }
     }
 
     override fun onDestroy() {
@@ -804,6 +803,11 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
                         native.showOsd(handle, "Check GitHub Releases for new Android APKs")
                     }
                     SpectraNative.CMD_QUIT_APP -> finish()
+                    SpectraNative.CMD_OPEN_MORE_MENU -> {
+                        if (::moreMenuOverlay.isInitialized) {
+                            moreMenuOverlay.visibility = View.VISIBLE
+                        }
+                    }
                 }
             }
         }
@@ -841,18 +845,10 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
                 native.renderFrame(handle, deltaMs, w, h, pixelBuf)
                 drainCommands()
 
-                // Show compact "⋮" More button automatically while media is playing/paused and unlocked.
+                // Auto-unlock if playback stopped externally.
                 val playingOrPaused = native.getState(handle) != 0
-                if (::moreButton.isInitialized) {
-                    val desired = if (playingOrPaused && !isScreenLocked) View.VISIBLE else View.GONE
-                    if (moreButton.visibility != desired) {
-                        runOnUiThread {
-                            moreButton.visibility = desired
-                            if (!playingOrPaused && isScreenLocked) {
-                                setScreenLocked(false)
-                            }
-                        }
-                    }
+                if (!playingOrPaused && isScreenLocked) {
+                    runOnUiThread { setScreenLocked(false) }
                 }
 
                 val bmp = bitmap ?: continue

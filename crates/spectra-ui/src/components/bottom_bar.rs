@@ -29,6 +29,7 @@ pub struct BottomBarActionAreas {
     pub viz_btn: Rect,
     pub cc_btn: Rect,
     pub snap_btn: Rect,
+    pub more_btn: Rect,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -50,6 +51,7 @@ pub fn render_bottom_bar(
     is_shuffling: bool,
     ab_loop: Option<(u64, Option<u64>)>,
     hover_pos: Option<(i32, i32)>,
+    show_more_btn: bool,
 ) -> BottomBarActionAreas {
     let bar_h = 72;
     let margin = 8;
@@ -273,6 +275,17 @@ pub fn render_bottom_bar(
     let mut right_x = bar_rect.right() - 10;
     let min_right_x = cur_x + 6;
 
+    let more_rect = if show_more_btn && right_x - 28 >= min_right_x {
+        right_x -= 28;
+        let r = Rect::new(right_x, ctrl_y + 3, 28, 26);
+        fill_rounded_rect(surface, surface_w, surface_h, r, 4, pill_bg(r));
+        draw_text(surface, surface_w, surface_h, right_x + 8, ctrl_y + 9, "...", Color::WHITE, 1);
+        right_x -= 4;
+        r
+    } else {
+        Rect::default()
+    };
+
     let snap_rect = if right_x - 32 >= min_right_x {
         let snap_w = (measure_text("CAM", 1) + 10).max(32);
         right_x -= snap_w;
@@ -403,6 +416,7 @@ pub fn render_bottom_bar(
         viz_btn: eq_rect,
         cc_btn: cc_rect,
         snap_btn: snap_rect,
+        more_btn: more_rect,
     }
 }
 
