@@ -3,7 +3,6 @@ package org.novaos.spectra.mobile
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
-import android.content.SharedPreferences
 import android.content.pm.ActivityInfo
 import android.graphics.Bitmap
 import android.graphics.Canvas
@@ -60,10 +59,9 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
     private lateinit var videoPlayer: AndroidVideoPlayer
     private val rendering = AtomicBoolean(false)
 
-    // Persisted media state so minimizing/switching apps never loses the active video or timestamp.
+    // In-memory media path preserved only while the app is minimized / alive (NOT across full app close).
     @Volatile
     private var currentMediaPath: String? = null
-    private lateinit var prefs: SharedPreferences
 
     // VLC-style screen lock state: hides ALL menus/bars, freezes rotation, blocks touches except volume + swipe-to-unlock.
     @Volatile
@@ -145,30 +143,6 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
         unlockBarContainer.postDelayed(hideUnlockRunnable, 3200L)
     }
 
-    private fun savePlaybackState() {
-        val path = currentMediaPath ?: return
-        if (!::prefs.isInitialized || handle == 0L) return
-        val pos = native.getPositionMs(handle)
-        prefs.edit()
-            .putString(PREF_LAST_PATH, path)
-            .putLong(PREF_LAST_POS_MS, pos)
-            .apply()
-    }
-
-    private fun restoreLastMediaIfPresent() {
-        if (!::prefs.isInitialized || handle == 0L) return
-        val savedPath = prefs.getString(PREF_LAST_PATH, null) ?: return
-        val savedPos = prefs.getLong(PREF_LAST_POS_MS, 0L).coerceAtLeast(0L)
-        if (!File(savedPath).isFile) return
-        currentMediaPath = savedPath
-        native.openPath(handle, savedPath)
-        if (savedPos > 0L) {
-            native.seek(handle, savedPos)
-        }
-        native.pause(handle)
-        videoPlayer.open(savedPath, savedPos)
-    }
-
     private fun openMediaFile(path: String, startPosMs: Long = 0L) {
         currentMediaPath = path
         areControlsVisible = true
@@ -178,7 +152,6 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
         }
         native.setControlsVisible(handle, true)
         videoPlayer.open(path, startPosMs)
-        savePlaybackState()
     }
 
     @Volatile
@@ -241,9 +214,6 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
         private const val GESTURE_NONE = 0
         private const val GESTURE_VOLUME = 1
         private const val GESTURE_SEEK = 2
-        private const val PREFS_NAME = "spectra_playback_state"
-        private const val PREF_LAST_PATH = "last_path"
-        private const val PREF_LAST_POS_MS = "last_pos_ms"
     }
 
     /**
@@ -281,7 +251,6 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
                 native.openMultiplePaths(handle, paths.toTypedArray())
                 native.setControlsVisible(handle, true)
                 videoPlayer.open(paths.first())
-                savePlaybackState()
             }
         }
 
@@ -310,7 +279,6 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
         super.onCreate(savedInstanceState)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
 
-        prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         native = SpectraNative()
         handle = native.createHandle()
 
@@ -397,8 +365,6 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
 
         if (intent?.data != null) {
             handleIncomingIntent(intent)
-        } else {
-            restoreLastMediaIfPresent()
         }
     }
 
@@ -597,17 +563,11 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
     }
 
     override fun onPause() {
-        savePlaybackState()
         stopAudioLoop()
         if (handle != 0L) {
             native.pause(handle)
         }
         super.onPause()
-    }
-
-    override fun onSaveInstanceState(outState: Bundle) {
-        savePlaybackState()
-        super.onSaveInstanceState(outState)
     }
 
     override fun onDestroy() {
