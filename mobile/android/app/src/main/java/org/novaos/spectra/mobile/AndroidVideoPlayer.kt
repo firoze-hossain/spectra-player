@@ -46,10 +46,10 @@ class AndroidVideoPlayer(
         targetSurface = surface
         val path = currentPath
         if (surface != null && surface.isValid && path != null && !running.get()) {
-            val pos = getPositionMs().coerceAtLeast(resumePositionMs)
+            val pos = resumePositionMs.coerceAtLeast(getPositionMs())
             startDecoder(path, surface, pos)
         } else if (surface == null) {
-            resumePositionMs = getPositionMs().coerceAtLeast(0L)
+            resumePositionMs = getPositionMs().coerceAtLeast(resumePositionMs)
             stopWorker()
         }
     }
@@ -178,9 +178,12 @@ class AndroidVideoPlayer(
         return bestMs
     }
 
-    /** Schedules an explicit user seek (horizontal swipe, double-tap ±10s, or seekbar drag). */
+    /** Schedules an explicit user seek (or re-aligns only if decoder isn't already at `targetMs`). */
     fun seekTo(targetMs: Long) {
-        pendingSeekMs.set(targetMs.coerceAtLeast(0L))
+        resumePositionMs = targetMs.coerceAtLeast(0L)
+        if (running.get()) {
+            pendingSeekMs.set(resumePositionMs)
+        }
     }
 
     fun stop() {
@@ -284,8 +287,9 @@ class AndroidVideoPlayer(
                 // When resuming or catching up after an explicit seek from an earlier keyframe,
                 // decode fast until `ptsMs >= catchUpTargetMs` without ever re-seeking in a loop!
                 var catchUpTargetMs = if (startPosMs > 0L) startPosMs else -1L
-                // After flush(), drop any leading non-SYNC packets to prevent scattered/smeared frames.
-                var waitForSyncPacket = false
+                // After flush/reopen at a seek offset, skip any leading non-SYNC packets so
+                // hardware decoders never output scattered/smeared frames.
+                var waitForSyncPacket = startPosMs > 0L
 
                 while (running.get()) {
                     // Always keep real EOF-scanned duration synced into Rust.

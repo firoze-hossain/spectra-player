@@ -562,15 +562,19 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
 
     override fun onResume() {
         super.onResume()
-        startAudioLoop()
         if (handle != 0L) {
             native.setControlsVisible(handle, !isScreenLocked && areControlsVisible)
             val path = currentMediaPath
             if (path != null && native.getState(handle) != 0) {
+                // Flush Rust's Symphonia audio ring buffer cleanly to the exact paused timestamp
+                // BEFORE restarting AudioTrack so there is zero stale/fast-forward audio garbage
+                // in either landscape or portrait when returning from another app!
                 val pos = savedResumePosMs.coerceAtLeast(native.getPositionMs(handle))
-                videoPlayer.seekTo(pos)
+                native.pause(handle)
+                native.seek(handle, pos)
             }
         }
+        startAudioLoop()
     }
 
     override fun onPause() {
